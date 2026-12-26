@@ -5,14 +5,15 @@ This file holds the MCP client, the tool policy, the tools, the system prompts a
 terminal. No sub agent can place an order.
 """
 
+import hashlib
 import logging
 import re
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from dotenv import load_dotenv
-from pydantic import SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # ================================================================================================
@@ -98,3 +99,263 @@ def to_paise(value: Any) -> int | None:
 def rupees(paise: int) -> str:
     whole, part = divmod(paise, 100)
     return f"₹{whole:,}" + (f".{part:02d}" if part else "")
+
+
+# ================================================================================================
+# Typed models
+# ================================================================================================
+
+Service = Literal["food", "instamart", "dineout"]
+AgentName = Literal["food", "instamart", "dineout", "address"]
+
+
+
+
+class AgentResult(BaseModel):
+    message: str = Field(description="One or two short sentences. No prices, ratings or links.")
+    selected_keys: list[str] = Field(
+        description="Keys of results to show, best first, copied exactly from tool results."
+    )
+    show_cart: bool = Field(description="True if the user asked to see the cart.")
+    checkout_requested: bool = Field(
+        description="True if the user wants to check out. This only opens a review."
+    )
+    guests: int | None = Field(description="Party size for a table, if the user gave one.")
+    day: str | None = Field(None, description="Date the user asked a table for, as YYYY-MM-DD.")
+
+
+
+
+class Restaurant(BaseModel):
+    kind: Literal["restaurant"] = "restaurant"
+    key: str
+    id: str
+    name: str
+    cuisines: list[str] = []
+    rating: str | None = None
+    cost_for_two: str | None = None
+    area: str | None = None
+    distance_km: float | None = None
+    delivery_minutes: int | None = None
+    offer: str | None = None
+    image_url: str | None = None
+    open: bool = False
+
+
+class Choice(BaseModel):
+    id: str
+    name: str
+    price_paise: int | None = None
+    in_stock: bool = True
+
+
+class ChoiceGroup(BaseModel):
+    id: str
+    name: str
+    choices: list[Choice]
+
+
+class Dish(BaseModel):
+    kind: Literal["dish"] = "dish"
+    key: str
+    id: str
+    name: str
+    restaurant_id: str
+    restaurant_name: str | None = None
+    price_paise: int | None = None
+    veg: bool | None = None
+    rating: str | None = None
+    description: str | None = None
+    image_url: str | None = None
+    in_stock: bool = False
+    customisable: bool = False
+    details_loaded: bool = False
+    variant_format: Literal["variants", "variantsV2"] | None = None
+    price_model: Literal["additive", "combination"] | None = None
+    groups: list[ChoiceGroup] = []
+    blocked_reason: str | None = None
+
+
+class Product(BaseModel):
+    kind: Literal["product"] = "product"
+    key: str
+    spin_id: str
+    sku_id: str
+    name: str
+    brand: str | None = None
+    pack: str | None = None
+    price_paise: int | None = None
+    mrp_paise: int | None = None
+    rating: str | None = None
+    image_url: str | None = None
+    in_stock: bool = False
+    max_quantity: int | None = None
+
+
+class Venue(BaseModel):
+    kind: Literal["venue"] = "venue"
+    key: str
+    id: str
+    name: str
+    cuisines: list[str] = []
+    rating: str | None = None
+    cost_for_two: str | None = None
+    area: str | None = None
+    distance: str | None = None
+    offer: str | None = None
+    image_url: str | None = None
+    latitude: float
+    longitude: float
+
+
+class Slot(BaseModel):
+    kind: Literal["slot"] = "slot"
+    key: str
+    restaurant_id: str
+    restaurant_name: str
+    date: str | None = None
+    time: str
+    meal: str | None = None
+    slot_id: int
+    item_id: str
+    reservation_time: int
+    deal: str | None = None
+    free: bool = False
+    fee_text: str | None = None
+    available: bool = False
+    latitude: float
+    longitude: float
+
+
+Card = Annotated[Restaurant | Dish | Product | Venue | Slot, Field(discriminator="kind")]
+
+
+class CartLine(BaseModel):
+    id: str
+    name: str
+    detail: str | None = None
+    quantity: int
+    amount_paise: int | None = None
+    in_stock: bool = True
+    max_quantity: int | None = None
+
+
+class Charge(BaseModel):
+    label: str
+    value: str
+
+
+class Cart(BaseModel):
+    service: Literal["food", "instamart"]
+    lines: list[CartLine] = []
+    merchant: str | None = None
+    charges: list[Charge] = []
+    total_paise: int | None = None
+    address_id: str | None = None
+    problems: list[str] = []
+
+
+class CardsBlock(BaseModel):
+    type: Literal["cards"] = "cards"
+    service: Service
+    title: str
+    cards: list[Card]
+    guests: int | None = None
+    day: str | None = None
+
+
+class CartBlock(BaseModel):
+    type: Literal["cart"] = "cart"
+    cart: Cart
+
+
+class ConfirmBlock(BaseModel):
+    type: Literal["confirm"] = "confirm"
+    change_id: str
+    service: Literal["food", "instamart", "address"]
+    question: str
+    removed: list[str]
+    confirm_label: str
+
+
+
+
+class SnapshotLine(BaseModel):
+    name: str
+    detail: str | None = None
+    quantity: int
+    amount_paise: int | None = None
+
+
+class Snapshot(BaseModel):
+    """Exactly what the owner approves. Any difference later cancels the approval."""
+
+    service: Service
+    merchant: str | None
+    lines: list[SnapshotLine]
+    charges: list[Charge]
+    total_paise: int
+    destination: str
+    payment_method: str
+    tool: str
+    arguments: dict[str, Any]
+
+    def digest(self) -> str:
+        return hashlib.sha256(self.model_dump_json().encode()).hexdigest()
+
+
+class Review(BaseModel):
+    approval_id: str
+    snapshot_hash: str
+    status: str
+    service: Service
+    merchant: str | None
+    lines: list[SnapshotLine]
+    charges: list[Charge]
+    total_paise: int
+    destination: str
+    payment_method: str
+    expires_at: float
+    order_id: str | None = None
+    detail: str | None = None
+    can_place: bool = True
+
+
+class ReviewBlock(BaseModel):
+    type: Literal["review"] = "review"
+    review: Review
+
+
+Block = Annotated[CardsBlock | CartBlock | ConfirmBlock | ReviewBlock, Field(discriminator="type")]
+
+
+
+
+class Address(BaseModel):
+    id: str
+    label: str
+    line: str
+
+
+class NewAddress(BaseModel):
+    """What `create_address` needs. The names match Swiggy's arguments."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    fullAddress: str = Field(min_length=8, description="The complete address the user gave.")
+    addressLine: str = Field(min_length=1, description="House or building number and street.")
+    addressLine2: str = Field("", description="Flat, floor or wing. Empty if none was given.")
+    locality: str | None = Field(None, description="Area or neighbourhood.")
+    city: str = Field(min_length=2)
+    postalCode: str = Field(pattern=r"^[1-9]\d{5}$", description="6-digit PIN code. Never guess.")
+    addressCategory: Literal["HOME", "WORK", "OFFICE", "FRIENDS_AND_FAMILY", "OTHER"]
+    addressTag: str | None = Field(None, description="A short label, such as Mom's place.")
+    userName: str = Field(min_length=2, description="The account holder's name.")
+    userPhone: str = Field(pattern=r"^[6-9]\d{9}$", description="10 digits, without +91.")
+    receiverName: str | None = Field(None, description="Only when someone else receives orders.")
+    receiverPhone: str | None = Field(None, pattern=r"^[6-9]\d{9}$")
+
+
+class Answer(BaseModel):
+    message: str
+    blocks: list[Block] = []
