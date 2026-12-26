@@ -15,7 +15,7 @@ import sqlite3
 import time
 import uuid
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import closing
 from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
@@ -793,3 +793,197 @@ class Gateway:
     async def close(self) -> None:
         for server in list(self._adapters):
             await self._drop(server)
+
+
+# ================================================================================================
+# Cards from Swiggy's answers
+# ================================================================================================
+
+MAX_CARDS = 400
+
+
+def _text(value: Any) -> str | None:
+    return str(value) if value not in (None, "") else None
+
+
+def _image(value: Any) -> str | None:
+    return value if isinstance(value, str) and value.startswith("https://") else None
+
+
+class Facts:
+    """Everything one conversation has seen, by key."""
+
+    def __init__(self) -> None:
+        self._cards: dict[str, Card] = {}
+
+    def get(self, key: str) -> Card | None:
+        return self._cards.get(key)
+
+    def add(self, cards: Iterable[Card]) -> list[Card]:
+        added = list(cards)
+        for card in added:
+            self._cards.pop(card.key, None)
+            self._cards[card.key] = card
+        while len(self._cards) > MAX_CARDS:
+            self._cards.pop(next(iter(self._cards)))
+        return added
+
+    def capture(self, tool: str, data: dict[str, Any], args: dict[str, Any]) -> list[Card]:
+        reader = _READERS.get(tool)
+        return self.add(reader(self, data, args)) if reader else []
+
+
+def _restaurants(_f: Facts, data: dict, _a: dict) -> Iterable[Card]:
+    names = {}
+    for r in data.get("restaurants") or []:
+        if not r.get("id"):
+            continue
+        names[str(r["id"])] = r["name"]
+        yield Restaurant(
+            key=f"restaurant:{r['id']}", id=str(r["id"]), name=r["name"],
+            cuisines=r.get("cuisines") or [], rating=_text(r.get("avgRating")),
+            cost_for_two=_text(r.get("costForTwo")), area=r.get("areaName"),
+            distance_km=r.get("distanceKm"), delivery_minutes=r.get("deliveryTimeMinutes"),
+            offer=_text(r.get("offer")), image_url=_image(r.get("imageUrl")),
+            open=r.get("availabilityStatus") == "OPEN",
+        )
+    for d in data.get("dishes") or []:
+        if d.get("id") and d.get("restaurantId"):
+            rid = str(d["restaurantId"])
+            yield Dish(
+                key=f"dish:{rid}:{d['id']}", id=str(d["id"]), name=d["name"], restaurant_id=rid,
+                restaurant_name=d.get("restaurantName") or names.get(rid),
+                price_paise=to_paise(d.get("price")), veg=d.get("isVeg"),
+                description=_text(d.get("description")), image_url=_image(d.get("imageUrl")),
+                in_stock=bool(d.get("inStock")),
+            )
+
+
+def _groups(item: dict) -> tuple[str | None, list[ChoiceGroup]]:
+    def choice(v: dict) -> Choice:
+        return Choice(id=str(v["id"]), name=v.get("name") or "Option",
+                      price_paise=to_paise(v.get("price")), in_stock=v.get("inStock", 1) != 0)
+
+    if item.get("variantsV2"):
+        return "variantsV2", [
+            ChoiceGroup(id=str(g["groupId"]), name=g.get("name") or "Choose one",
+                        choices=[choice(v) for v in g.get("variations") or []])
+            for g in item["variantsV2"]
+        ]
+    grouped: dict[str, list[Choice]] = {}
+    for v in item.get("variations") or []:
+        if v.get("id") and v.get("groupId"):
+            grouped.setdefault(str(v["groupId"]), []).append(choice(v))
+    groups = [ChoiceGroup(id=g, name="Choose one", choices=c) for g, c in grouped.items()]
+    return ("variants" if groups else None), groups
+
+
+def _menu_search(facts: Facts, data: dict, _a: dict) -> Iterable[Card]:
+    for d in data.get("items") or []:
+        if not d.get("menu_item_id") or not d.get("restaurant_id"):
+            continue
+        rid = str(d["restaurant_id"])
+        known = facts.get(f"restaurant:{rid}")
+        variant_format, groups = _groups(d)
+        reason = None
+        if any((g.get("minAddons") or 0) > 0 for g in d.get("addons") or []):
+            reason = "This dish needs an add-on choice. Please add it in the Swiggy app."
+        elif d.get("hasVariants") and not groups:
+            reason = "Swiggy did not send this dish's options. Please add it in the Swiggy app."
+        elif any("dependsOn" in v for g in d.get("variantsV2") or [] for v in g["variations"]):
+            reason = "This dish has linked options. Please add it in the Swiggy app."
+        yield Dish(
+            key=f"dish:{rid}:{d['menu_item_id']}", id=str(d["menu_item_id"]), name=d["name"],
+            restaurant_id=rid,
+            restaurant_name=d.get("restaurant_name") or (known.name if known else None),
+            price_paise=to_paise(d.get("price")), veg=d.get("isVeg"),
+            rating=_text(d.get("rating")), image_url=_image(d.get("imageUrl")),
+            in_stock=bool(d.get("inStock")), customisable=bool(groups), details_loaded=True,
+            variant_format=variant_format, groups=groups,
+            price_model=d.get("priceModel") if d.get("priceModel") in ("additive", "combination")
+            else None, blocked_reason=reason,
+        )
+
+
+def _menu(facts: Facts, data: dict, args: dict) -> Iterable[Card]:
+    restaurant = data.get("restaurant") or {}
+    rid = str(restaurant.get("id") or args.get("restaurantId"))
+    seen = set()
+    for category in data.get("categories") or []:
+        for section in [category, *(category.get("subcategories") or [])]:
+            for d in section.get("items") or []:
+                key = f"dish:{rid}:{d['id']}"
+                if key in seen:
+                    continue
+                seen.add(key)
+                custom = bool(d.get("hasVariants") or d.get("hasAddons"))
+                yield Dish(
+                    key=key, id=str(d["id"]), name=d["name"], restaurant_id=rid,
+                    restaurant_name=restaurant.get("name"), price_paise=to_paise(d.get("price")),
+                    veg=d.get("isVeg"), rating=_text(d.get("rating")),
+                    description=_text(d.get("description")), image_url=_image(d.get("imageUrl")),
+                    in_stock=bool(d.get("inStock")), customisable=custom,
+                    details_loaded=not custom,
+                )
+
+
+def _products(_f: Facts, data: dict, _a: dict) -> Iterable[Card]:
+    for p in data.get("products") or []:
+        for v in p.get("variations") or []:
+            price = v.get("price") or {}
+            yield Product(
+                key=f"product:{v['spinId']}", spin_id=str(v["spinId"]), sku_id=str(v["skuId"]),
+                name=v.get("displayName") or p["displayName"],
+                brand=_text(v.get("brandName") or p.get("brand")),
+                pack=_text(v.get("quantityDescription")),
+                price_paise=to_paise(price.get("offerPrice")), mrp_paise=to_paise(price.get("mrp")),
+                rating=_text((v.get("rating") or {}).get("value")),
+                image_url=_image(v.get("imageUrl")), in_stock=bool(v.get("isInStockAndAvailable")),
+                max_quantity=v.get("maxQuantity"),
+            )
+
+
+def _venues(_f: Facts, data: dict, args: dict) -> Iterable[Card]:
+    for r in data.get("restaurants") or []:
+        offers = r.get("offers") or []
+        yield Venue(
+            key=f"venue:{r['id']}", id=str(r["id"]), name=r["name"],
+            cuisines=r.get("cuisine") or [], rating=_text((r.get("rating") or {}).get("value")),
+            cost_for_two=_text(r.get("costForTwo")), area=r.get("locality") or r.get("area"),
+            distance=_text(r.get("distance")),
+            offer=_text(offers[0].get("offerTitle")) if offers else None,
+            image_url=_image(r.get("imageUrl")),
+            latitude=data.get("latitude", args.get("latitude")),
+            longitude=data.get("longitude", args.get("longitude")),
+        )
+
+
+def _slots(facts: Facts, data: dict, args: dict) -> Iterable[Card]:
+    rid = str(data.get("restaurantId") or args["restaurantId"])
+    known = facts.get(f"venue:{rid}")
+    name = data.get("restaurantName") or (known.name if known else "Restaurant")
+    for s in data.get("slots") or []:
+        for d in s.get("deals") or []:
+            fee = to_paise(d.get("bookingPrice"))
+            yield Slot(
+                key=f"slot:{rid}:{s['reservationTime']}:{d['slotId']}:{d['itemId']}",
+                restaurant_id=rid, restaurant_name=name, date=s.get("dateStr"),
+                time=s["displayTime"], meal=s.get("slotGroupName"), slot_id=d["slotId"],
+                item_id=str(d["itemId"]), reservation_time=s["reservationTime"],
+                deal=_text(d.get("title")), free=d.get("isFree") is True and not fee,
+                fee_text=_text(d.get("displayFee") or d.get("bookingPrice")),
+                available=not d.get("soldOut")
+                and d.get("availableInventory", s.get("availableInventory", 0)) > 0,
+                latitude=args["latitude"], longitude=args["longitude"],
+            )
+
+
+_READERS = {
+    "search_restaurants": _restaurants,
+    "search_menu": _menu_search,
+    "get_restaurant_menu": _menu,
+    "search_products": _products,
+    "your_go_to_items": _products,
+    "search_restaurants_dineout": _venues,
+    "get_available_slots": _slots,
+}
