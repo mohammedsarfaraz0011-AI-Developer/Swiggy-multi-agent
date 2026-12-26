@@ -20,7 +20,7 @@
 ## ⚙️ How It Works
 
 ```mermaid
-flowchart LR
+flowchart TB
     A[You type a message] --> B[Orchestrator<br/>picks the agent]
     B --> C[Agent searches<br/>Swiggy through MCP]
     C --> D[You get cards<br/>to choose from]
