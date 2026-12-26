@@ -6,7 +6,17 @@
 
 *Recorded with test data. No real order was placed.*
 
-## Features
+**Contents:** [About](#-about-the-project) · [Tech Stack](#-tech-stack) · [Architecture](#%EF%B8%8F-system-architecture) · [Demo Walkthrough](#-demo-walkthrough) · [Results](#-results) · [Getting Started](#-getting-started) · [Status](#-status-and-limitations)
+
+## 💫 About the Project
+
+**The problem.** Dinner, groceries and a restaurant table are three separate journeys, each with its own search, cart and checkout. One large AI agent could cover all three, but it would carry every tool on every request: more tokens, slower replies and more ways to pick the wrong tool. And nobody wants an AI to spend their money without asking.
+
+**The solution.** Food Stori is one chat backed by small specialist agents. You say what you want in plain words. An orchestrator picks the right agent, the agent searches Swiggy through MCP and shows real choices as cards, and you approve the full bill before anything is ordered.
+
+**What makes it safe.** The language model finds things but can't buy them. Ordering is a separate workflow in plain code that starts only from the Approve button.
+
+## ✨ Features
 
 - **One chat for three jobs.** Ask for dinner, groceries or a table in plain words.
 - **Automatic routing.** An orchestrator reads each message and hands it to the Food, Instamart, Dineout or Address agent.
@@ -15,7 +25,9 @@
 - **Limits enforced in code.** No order above ₹500, cash on delivery and free table bookings only. An approval expires after 5 minutes and works once.
 - **Traced in LangSmith.** See the route, tool calls, tokens and time of every chat. Live chats are sent without any text, and checkout is never traced.
 
-## Tech Stack
+## 💻 Tech Stack
+
+![Python](https://img.shields.io/badge/python-3670A0?style=for-the-badge&logo=python&logoColor=ffdd54) ![FastAPI](https://img.shields.io/badge/FastAPI-005571?style=for-the-badge&logo=fastapi) ![LangGraph](https://img.shields.io/badge/LangGraph-1C3C3C?style=for-the-badge&logo=langgraph&logoColor=white) ![LangChain](https://img.shields.io/badge/LangChain-1C3C3C?style=for-the-badge&logo=langchain&logoColor=white) ![OpenAI](https://img.shields.io/badge/OpenAI-412991?style=for-the-badge) ![MCP](https://img.shields.io/badge/MCP-000000?style=for-the-badge&logo=modelcontextprotocol&logoColor=white) ![LangSmith](https://img.shields.io/badge/LangSmith-1C3C3C?style=for-the-badge) ![Pydantic](https://img.shields.io/badge/Pydantic-E92063?style=for-the-badge&logo=pydantic&logoColor=white) ![SQLite](https://img.shields.io/badge/sqlite-%2307405e.svg?style=for-the-badge&logo=sqlite&logoColor=white) ![Next.js](https://img.shields.io/badge/Next-black?style=for-the-badge&logo=next.js&logoColor=white) ![React](https://img.shields.io/badge/react-%2320232a.svg?style=for-the-badge&logo=react&logoColor=%2361DAFB) ![TypeScript](https://img.shields.io/badge/typescript-%23007ACC.svg?style=for-the-badge&logo=typescript&logoColor=white) ![CSS3](https://img.shields.io/badge/css3-%231572B6.svg?style=for-the-badge&logo=css3&logoColor=white) ![pytest](https://img.shields.io/badge/pytest-0A9EDC?style=for-the-badge&logo=pytest&logoColor=white) ![Git](https://img.shields.io/badge/git-%23F05033.svg?style=for-the-badge&logo=git&logoColor=white)
 
 | Part | Used |
 |---|---|
@@ -29,43 +41,69 @@
 | Tracing | LangSmith |
 | Tests | pytest against a fake Swiggy, and a 35-message router evaluation |
 
-## How It Works
+## 🏗️ System Architecture
 
 ![System architecture: the web chat sends a message through FastAPI to the LangGraph orchestrator, which routes it to one of four agents. Agents reach Swiggy through an MCP gateway. The Approve button starts a separate checkout workflow that uses no model.](docs/images/architecture.png)
 
-1. The **orchestrator** makes one small model call to decide who should handle the message.
-2. The chosen **agent** calls its own tools and returns a short reply with cards. Names and prices on the cards come from Swiggy's results, not from the model.
-3. You build the cart and open the **review card**, which shows the full bill.
-4. When you press **Approve**, a **checkout workflow** written in plain code reads the cart again and places the order once. If anything changed, you get a new bill to approve.
+| Layer | What it does |
+|---|---|
+| **Web chat** | Shows messages, result cards, carts and the review card |
+| **Orchestrator** | Makes one small model call to pick the agent, or replies directly |
+| **Four agents** | Food, Instamart, Dineout and Address. Each has its own prompt and tools |
+| **Checkout workflow** | Shows the bill, waits for Approve, reads the cart again, then places the order once |
+| **MCP gateway** | Connects to Swiggy's three MCP servers and blocks any tool that isn't listed |
+| **Approval ledger** | SQLite record of each bill, its status and order number |
+| **LangSmith** | Traces the route, tools, tokens and time of each chat |
 
-More detail: [How it works](docs/HOW_IT_WORKS.md) · [Architecture](docs/ARCHITECTURE.md) · [Tracing, cost and tests](docs/OBSERVABILITY.md) · [Full setup](docs/SETUP.md)
+Names and prices on the cards come from Swiggy's results, not from the model. The full design, with every tool and the order states, is in [Architecture](docs/ARCHITECTURE.md).
 
-## Screenshots
+## 🎬 Demo Walkthrough
 
-**Home**
+These are the steps from the demo recording. Everything shown is test data.
 
 ![Home screen with three choices, Order in, Stock up and Eat out, an address picker and the cart](docs/screenshots/01-home.png)
 
-**Food: from search to confirmed order**
+### 1. Order food
+
+Press **Order in** or type "Find me biryani for delivery". The orchestrator sends it to the **Food agent**, which calls `search_restaurants`, then `get_restaurant_menu`, and replies with dish cards.
 
 ![Dish cards from the Food agent, each with a price and an Add to cart button](docs/screenshots/02-food-results.png)
+
+Add the biryani, check the ₹412 bill and approve it. Only then is the order placed.
 
 | Cart | Review and approve | Confirmed |
 |---|---|---|
 | ![Food cart with one biryani and a total of ₹412](docs/screenshots/03-food-cart.png) | ![Review card with items, fees, address, payment method and the Approve button](docs/screenshots/04-review-order.png) | ![Confirmed with test data, order ID MOCK-F1](docs/screenshots/05-order-confirmed.png) |
 
-**Groceries and table booking**
+### 2. Buy groceries
 
-| Instamart agent | Dineout agent |
+Type "I need 1 liter of milk". The **Instamart agent** calls `search_products` and offers two pack sizes. The 1 litre pack comes to ₹72 with the handling fee.
+
+![Adding milk to the cart and approving a ₹72 order](docs/groceries.gif)
+
+| Results | Cart |
 |---|---|
-| ![Two milk packs, 1 litre at ₹56 and 500 ml at ₹29](docs/screenshots/06-grocery-results.png) | ![Two Italian restaurants with rating, distance and a See times button](docs/screenshots/08-dineout-results.png) |
-| ![Grocery cart with a total of ₹72](docs/screenshots/07-grocery-cart.png) | ![Confirmed free table for two at 9 PM](docs/screenshots/09-booking-confirmed.png) |
+| ![Two milk packs, 1 litre at ₹56 and 500 ml at ₹29](docs/screenshots/06-grocery-results.png) | ![Grocery cart with a total of ₹72](docs/screenshots/07-grocery-cart.png) |
 
-**The agent trace in LangSmith**
+### 3. Book a table
 
-![The Food agent's model calls and tools, with time and tokens for each](docs/images/trace-food-agent.png)
+Press **Eat out**, which asks for an Italian table for two in Jubilee Hills. The **Dineout agent** finds two restaurants. Pick a free 9 PM slot, review and approve. Prepaid offers can't be selected.
 
-## Results
+![Booking a 9 PM table for two](docs/dineout.gif)
+
+| Results | Confirmed |
+|---|---|
+| ![Two Italian restaurants with rating, distance and a See times button](docs/screenshots/08-dineout-results.png) | ![Confirmed free table for two at 9 PM](docs/screenshots/09-booking-confirmed.png) |
+
+### 4. See what the agent did
+
+Each message creates one trace in LangSmith. This one shows the biryani request: the route, each model call and tool, and the tokens and time for each step.
+
+![Following the biryani request through its trace in LangSmith](docs/tracing.gif)
+
+More detail: [How it works](docs/HOW_IT_WORKS.md) · [Tracing, cost and tests](docs/OBSERVABILITY.md)
+
+## 📊 Results
 
 **Routing:** 35 of 35 messages sent to the right agent in the router evaluation of 25 December 2026, including Hinglish and unclear requests.
 
@@ -80,7 +118,7 @@ More detail: [How it works](docs/HOW_IT_WORKS.md) · [Architecture](docs/ARCHITE
 
 About 98 to 99% of the time in the three full searches is the model itself. The tools answer in about 0.01 s because this is test data, so live Swiggy calls will take longer.
 
-## Getting Started
+## 🚀 Getting Started
 
 > **This repository holds the documentation for now. The source code isn't published here yet**, so the steps below need a copy of the project folder.
 
@@ -108,7 +146,7 @@ Open **http://127.0.0.1:3100**. Press Ctrl+C to stop. The demo runs the real age
 
 Live mode, the terminal version and troubleshooting are in [docs/SETUP.md](docs/SETUP.md).
 
-## Environment Variables
+## 🔑 Environment Variables
 
 Put these in `.env`. Never commit that file.
 
@@ -124,7 +162,7 @@ Put these in `.env`. Never commit that file.
 | `LANGSMITH_AGENT_ID` | Agent name that traces appear under | `swiggy-agent` |
 | `LANGSMITH_AGENT_ENVIRONMENT` | Environment label on traces | `local` |
 
-## Usage
+## 💬 Usage
 
 1. Choose a delivery address at the top.
 2. Press **Order in**, **Stock up** or **Eat out**, or type your own message.
@@ -139,13 +177,7 @@ Food Stori: I found toned milk available in both 500 ml and 1 liter packs.
             [Sample Toned Milk, 1 ltr, ₹56]  [Sample Toned Milk, 500 ml, ₹29]
 ```
 
-## More Demos
-
-| Groceries | Table booking |
-|---|---|
-| ![Adding milk to the cart and approving a ₹72 order](docs/groceries.gif) | ![Booking a 9 PM table for two](docs/dineout.gif) |
-
-## Folder Structure
+## 📁 Folder Structure
 
 ```text
 swiggy_multi_agent/
@@ -162,14 +194,14 @@ swiggy_multi_agent/
 └── requirements.txt
 ```
 
-## Design Decisions
+## 🧠 Design Decisions
 
 - **An orchestrator with specialists, not one large agent.** Each agent sees only its own tools, so a grocery request never carries restaurant tools. The trade-off is one extra model call for routing, about 630 tokens and 1.5 to 2 seconds.
 - **The model can't place an order.** The ordering tools are never given to an agent, and typing "yes" in chat only opens the bill. The trade-off is one more click.
 - **An order is never sent twice.** If Swiggy's answer is unclear, the app checks the order history and otherwise asks you to check the Swiggy app. The trade-off is that some orders need a manual look.
 - **Cash on delivery and free bookings only.** This version handles no payments. Prepaid offers must be completed in the Swiggy app.
 
-## Status and Limitations
+## 🚧 Status and Limitations
 
 - **Working on test data.** Food, groceries, dineout, addresses and checkout all run end to end on a fake Swiggy server.
 - **Not yet proven on live Swiggy.** Login works for all three services, but Swiggy currently refuses the requests that follow it, so no live order has been placed.
@@ -177,19 +209,20 @@ swiggy_multi_agent/
 - Built for one user on their own computer. There are no accounts or hosting.
 - UPI, paid tables, coupons, live order tracking and cancelling an order are not built.
 
-## Contributing
+## 🤝 Contributing
 
 Pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). For big changes, open an issue first.
 
-## License
+## 📄 License
 
 [MIT](LICENSE)
 
-## Author
+## 👤 Author
 
 **Mohammed Sarfaraz Khan**, AI Developer, Hyderabad
 
 - LinkedIn: [sarfaraz-khan](https://www.linkedin.com/in/sarfaraz-khan-3406a721a/)
+- Instagram: [sarfarazkhan.16](https://www.instagram.com/sarfarazkhan.16/)
 - GitHub: [@mohammedsarfaraz0011-AI-Developer](https://github.com/mohammedsarfaraz0011-AI-Developer)
 
 ---
