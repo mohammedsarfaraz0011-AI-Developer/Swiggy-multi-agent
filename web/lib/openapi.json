@@ -1,0 +1,2526 @@
+{
+ "openapi": "3.1.0",
+ "info": {
+  "title": "Food Stori",
+  "version": "0.1.0"
+ },
+ "paths": {
+  "/session": {
+   "get": {
+    "summary": "Session",
+    "operationId": "session_session_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SessionInfo"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/health": {
+   "get": {
+    "summary": "Health",
+    "description": "Connect to each service in turn and say what happened.",
+    "operationId": "health_health_get",
+    "parameters": [
+     {
+      "name": "x-session-token",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "X-Session-Token"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "string"
+         },
+         "title": "Response Health Health Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/addresses": {
+   "get": {
+    "summary": "Addresses",
+    "operationId": "addresses_addresses_get",
+    "parameters": [
+     {
+      "name": "x-session-token",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "X-Session-Token"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/Address"
+         },
+         "title": "Response Addresses Addresses Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/threads/{thread_id}/address": {
+   "post": {
+    "summary": "Choose Address",
+    "operationId": "choose_address_threads__thread_id__address_post",
+    "parameters": [
+     {
+      "name": "thread_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Thread Id"
+      }
+     },
+     {
+      "name": "x-session-token",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "X-Session-Token"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/AddressIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Address"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/threads/{thread_id}/messages": {
+   "post": {
+    "summary": "Message",
+    "operationId": "message_threads__thread_id__messages_post",
+    "parameters": [
+     {
+      "name": "thread_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Thread Id"
+      }
+     },
+     {
+      "name": "x-session-token",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "X-Session-Token"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/MessageIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/threads/{thread_id}/menu": {
+   "post": {
+    "summary": "Menu",
+    "operationId": "menu_threads__thread_id__menu_post",
+    "parameters": [
+     {
+      "name": "thread_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Thread Id"
+      }
+     },
+     {
+      "name": "x-session-token",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "X-Session-Token"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/KeyIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Answer"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/threads/{thread_id}/dish": {
+   "post": {
+    "summary": "Dish",
+    "operationId": "dish_threads__thread_id__dish_post",
+    "parameters": [
+     {
+      "name": "thread_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Thread Id"
+      }
+     },
+     {
+      "name": "x-session-token",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "X-Session-Token"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/KeyIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Dish"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/threads/{thread_id}/slots": {
+   "post": {
+    "summary": "Slots",
+    "operationId": "slots_threads__thread_id__slots_post",
+    "parameters": [
+     {
+      "name": "thread_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Thread Id"
+      }
+     },
+     {
+      "name": "x-session-token",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "X-Session-Token"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SlotsIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Answer"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/threads/{thread_id}/carts/{service}": {
+   "get": {
+    "summary": "Cart",
+    "operationId": "cart_threads__thread_id__carts__service__get",
+    "parameters": [
+     {
+      "name": "thread_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Thread Id"
+      }
+     },
+     {
+      "name": "service",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "enum": [
+        "food",
+        "instamart"
+       ],
+       "type": "string",
+       "title": "Service"
+      }
+     },
+     {
+      "name": "x-session-token",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "X-Session-Token"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Cart"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/threads/{thread_id}/carts/add": {
+   "post": {
+    "summary": "Add",
+    "operationId": "add_threads__thread_id__carts_add_post",
+    "parameters": [
+     {
+      "name": "thread_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Thread Id"
+      }
+     },
+     {
+      "name": "x-session-token",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "X-Session-Token"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/AddIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Answer"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/threads/{thread_id}/carts/{service}/quantity": {
+   "post": {
+    "summary": "Quantity",
+    "description": "The plus, minus and remove buttons. Pressing one is the confirmation.",
+    "operationId": "quantity_threads__thread_id__carts__service__quantity_post",
+    "parameters": [
+     {
+      "name": "thread_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Thread Id"
+      }
+     },
+     {
+      "name": "service",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "enum": [
+        "food",
+        "instamart"
+       ],
+       "type": "string",
+       "title": "Service"
+      }
+     },
+     {
+      "name": "x-session-token",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "X-Session-Token"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/QuantityIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Answer"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/threads/{thread_id}/carts/{service}/clear": {
+   "post": {
+    "summary": "Clear",
+    "operationId": "clear_threads__thread_id__carts__service__clear_post",
+    "parameters": [
+     {
+      "name": "thread_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Thread Id"
+      }
+     },
+     {
+      "name": "service",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "enum": [
+        "food",
+        "instamart"
+       ],
+       "type": "string",
+       "title": "Service"
+      }
+     },
+     {
+      "name": "x-session-token",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "X-Session-Token"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Answer"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/threads/{thread_id}/changes/{change_id}/confirm": {
+   "post": {
+    "summary": "Confirm",
+    "operationId": "confirm_threads__thread_id__changes__change_id__confirm_post",
+    "parameters": [
+     {
+      "name": "thread_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Thread Id"
+      }
+     },
+     {
+      "name": "change_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Change Id"
+      }
+     },
+     {
+      "name": "x-session-token",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "X-Session-Token"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Answer"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/threads/{thread_id}/reviews": {
+   "post": {
+    "summary": "Review",
+    "operationId": "review_threads__thread_id__reviews_post",
+    "parameters": [
+     {
+      "name": "thread_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Thread Id"
+      }
+     },
+     {
+      "name": "x-session-token",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "X-Session-Token"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ReviewIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Review"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/approvals/unresolved": {
+   "get": {
+    "summary": "Unresolved",
+    "operationId": "unresolved_approvals_unresolved_get",
+    "parameters": [
+     {
+      "name": "x-session-token",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "X-Session-Token"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/Review"
+         },
+         "title": "Response Unresolved Approvals Unresolved Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/approvals/{approval_id}": {
+   "get": {
+    "summary": "Approval",
+    "operationId": "approval_approvals__approval_id__get",
+    "parameters": [
+     {
+      "name": "approval_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Approval Id"
+      }
+     },
+     {
+      "name": "x-session-token",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "X-Session-Token"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Review"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/approvals/{approval_id}/approve": {
+   "post": {
+    "summary": "Approve",
+    "operationId": "approve_approvals__approval_id__approve_post",
+    "parameters": [
+     {
+      "name": "approval_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Approval Id"
+      }
+     },
+     {
+      "name": "x-session-token",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "X-Session-Token"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ApproveIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Review"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/approvals/{approval_id}/reject": {
+   "post": {
+    "summary": "Reject",
+    "operationId": "reject_approvals__approval_id__reject_post",
+    "parameters": [
+     {
+      "name": "approval_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Approval Id"
+      }
+     },
+     {
+      "name": "x-session-token",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "X-Session-Token"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Review"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/approvals/{approval_id}/resolve": {
+   "post": {
+    "summary": "Resolve",
+    "operationId": "resolve_approvals__approval_id__resolve_post",
+    "parameters": [
+     {
+      "name": "approval_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Approval Id"
+      }
+     },
+     {
+      "name": "x-session-token",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "X-Session-Token"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ResolveIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Review"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ "components": {
+  "schemas": {
+   "AddIn": {
+    "properties": {
+     "key": {
+      "type": "string",
+      "title": "Key"
+     },
+     "quantity": {
+      "type": "integer",
+      "maximum": 20.0,
+      "minimum": 1.0,
+      "title": "Quantity",
+      "default": 1
+     },
+     "selections": {
+      "additionalProperties": {
+       "type": "string"
+      },
+      "type": "object",
+      "title": "Selections",
+      "default": {}
+     }
+    },
+    "type": "object",
+    "required": [
+     "key"
+    ],
+    "title": "AddIn"
+   },
+   "Address": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "label": {
+      "type": "string",
+      "title": "Label"
+     },
+     "line": {
+      "type": "string",
+      "title": "Line"
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "label",
+     "line"
+    ],
+    "title": "Address"
+   },
+   "AddressIn": {
+    "properties": {
+     "address_id": {
+      "type": "string",
+      "title": "Address Id"
+     }
+    },
+    "type": "object",
+    "required": [
+     "address_id"
+    ],
+    "title": "AddressIn"
+   },
+   "Answer": {
+    "properties": {
+     "message": {
+      "type": "string",
+      "title": "Message"
+     },
+     "blocks": {
+      "items": {
+       "oneOf": [
+        {
+         "$ref": "#/components/schemas/CardsBlock"
+        },
+        {
+         "$ref": "#/components/schemas/CartBlock"
+        },
+        {
+         "$ref": "#/components/schemas/ConfirmBlock"
+        },
+        {
+         "$ref": "#/components/schemas/ReviewBlock"
+        }
+       ],
+       "discriminator": {
+        "propertyName": "type",
+        "mapping": {
+         "cards": "#/components/schemas/CardsBlock",
+         "cart": "#/components/schemas/CartBlock",
+         "confirm": "#/components/schemas/ConfirmBlock",
+         "review": "#/components/schemas/ReviewBlock"
+        }
+       }
+      },
+      "type": "array",
+      "title": "Blocks",
+      "default": []
+     }
+    },
+    "type": "object",
+    "required": [
+     "message"
+    ],
+    "title": "Answer"
+   },
+   "ApproveIn": {
+    "properties": {
+     "snapshot_hash": {
+      "type": "string",
+      "title": "Snapshot Hash"
+     }
+    },
+    "type": "object",
+    "required": [
+     "snapshot_hash"
+    ],
+    "title": "ApproveIn"
+   },
+   "CardsBlock": {
+    "properties": {
+     "type": {
+      "type": "string",
+      "const": "cards",
+      "title": "Type",
+      "default": "cards"
+     },
+     "service": {
+      "type": "string",
+      "enum": [
+       "food",
+       "instamart",
+       "dineout"
+      ],
+      "title": "Service"
+     },
+     "title": {
+      "type": "string",
+      "title": "Title"
+     },
+     "cards": {
+      "items": {
+       "oneOf": [
+        {
+         "$ref": "#/components/schemas/Restaurant"
+        },
+        {
+         "$ref": "#/components/schemas/Dish"
+        },
+        {
+         "$ref": "#/components/schemas/Product"
+        },
+        {
+         "$ref": "#/components/schemas/Venue"
+        },
+        {
+         "$ref": "#/components/schemas/Slot"
+        }
+       ],
+       "discriminator": {
+        "propertyName": "kind",
+        "mapping": {
+         "dish": "#/components/schemas/Dish",
+         "product": "#/components/schemas/Product",
+         "restaurant": "#/components/schemas/Restaurant",
+         "slot": "#/components/schemas/Slot",
+         "venue": "#/components/schemas/Venue"
+        }
+       }
+      },
+      "type": "array",
+      "title": "Cards"
+     },
+     "guests": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Guests"
+     },
+     "day": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Day"
+     }
+    },
+    "type": "object",
+    "required": [
+     "service",
+     "title",
+     "cards"
+    ],
+    "title": "CardsBlock"
+   },
+   "Cart": {
+    "properties": {
+     "service": {
+      "type": "string",
+      "enum": [
+       "food",
+       "instamart"
+      ],
+      "title": "Service"
+     },
+     "lines": {
+      "items": {
+       "$ref": "#/components/schemas/CartLine"
+      },
+      "type": "array",
+      "title": "Lines",
+      "default": []
+     },
+     "merchant": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Merchant"
+     },
+     "charges": {
+      "items": {
+       "$ref": "#/components/schemas/Charge"
+      },
+      "type": "array",
+      "title": "Charges",
+      "default": []
+     },
+     "total_paise": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Total Paise"
+     },
+     "address_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Address Id"
+     },
+     "problems": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "title": "Problems",
+      "default": []
+     }
+    },
+    "type": "object",
+    "required": [
+     "service"
+    ],
+    "title": "Cart"
+   },
+   "CartBlock": {
+    "properties": {
+     "type": {
+      "type": "string",
+      "const": "cart",
+      "title": "Type",
+      "default": "cart"
+     },
+     "cart": {
+      "$ref": "#/components/schemas/Cart"
+     }
+    },
+    "type": "object",
+    "required": [
+     "cart"
+    ],
+    "title": "CartBlock"
+   },
+   "CartLine": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "name": {
+      "type": "string",
+      "title": "Name"
+     },
+     "detail": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Detail"
+     },
+     "quantity": {
+      "type": "integer",
+      "title": "Quantity"
+     },
+     "amount_paise": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Amount Paise"
+     },
+     "in_stock": {
+      "type": "boolean",
+      "title": "In Stock",
+      "default": true
+     },
+     "max_quantity": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Max Quantity"
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "name",
+     "quantity"
+    ],
+    "title": "CartLine"
+   },
+   "Charge": {
+    "properties": {
+     "label": {
+      "type": "string",
+      "title": "Label"
+     },
+     "value": {
+      "type": "string",
+      "title": "Value"
+     }
+    },
+    "type": "object",
+    "required": [
+     "label",
+     "value"
+    ],
+    "title": "Charge"
+   },
+   "Choice": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "name": {
+      "type": "string",
+      "title": "Name"
+     },
+     "price_paise": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Price Paise"
+     },
+     "in_stock": {
+      "type": "boolean",
+      "title": "In Stock",
+      "default": true
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "name"
+    ],
+    "title": "Choice"
+   },
+   "ChoiceGroup": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "name": {
+      "type": "string",
+      "title": "Name"
+     },
+     "choices": {
+      "items": {
+       "$ref": "#/components/schemas/Choice"
+      },
+      "type": "array",
+      "title": "Choices"
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "name",
+     "choices"
+    ],
+    "title": "ChoiceGroup"
+   },
+   "ConfirmBlock": {
+    "properties": {
+     "type": {
+      "type": "string",
+      "const": "confirm",
+      "title": "Type",
+      "default": "confirm"
+     },
+     "change_id": {
+      "type": "string",
+      "title": "Change Id"
+     },
+     "service": {
+      "type": "string",
+      "enum": [
+       "food",
+       "instamart",
+       "address"
+      ],
+      "title": "Service"
+     },
+     "question": {
+      "type": "string",
+      "title": "Question"
+     },
+     "removed": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "title": "Removed"
+     },
+     "confirm_label": {
+      "type": "string",
+      "title": "Confirm Label"
+     }
+    },
+    "type": "object",
+    "required": [
+     "change_id",
+     "service",
+     "question",
+     "removed",
+     "confirm_label"
+    ],
+    "title": "ConfirmBlock"
+   },
+   "Dish": {
+    "properties": {
+     "kind": {
+      "type": "string",
+      "const": "dish",
+      "title": "Kind",
+      "default": "dish"
+     },
+     "key": {
+      "type": "string",
+      "title": "Key"
+     },
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "name": {
+      "type": "string",
+      "title": "Name"
+     },
+     "restaurant_id": {
+      "type": "string",
+      "title": "Restaurant Id"
+     },
+     "restaurant_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Restaurant Name"
+     },
+     "price_paise": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Price Paise"
+     },
+     "veg": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Veg"
+     },
+     "rating": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Rating"
+     },
+     "description": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Description"
+     },
+     "image_url": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Image Url"
+     },
+     "in_stock": {
+      "type": "boolean",
+      "title": "In Stock",
+      "default": false
+     },
+     "customisable": {
+      "type": "boolean",
+      "title": "Customisable",
+      "default": false
+     },
+     "details_loaded": {
+      "type": "boolean",
+      "title": "Details Loaded",
+      "default": false
+     },
+     "variant_format": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "variants",
+         "variantsV2"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Variant Format"
+     },
+     "price_model": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "additive",
+         "combination"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Price Model"
+     },
+     "groups": {
+      "items": {
+       "$ref": "#/components/schemas/ChoiceGroup"
+      },
+      "type": "array",
+      "title": "Groups",
+      "default": []
+     },
+     "blocked_reason": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Blocked Reason"
+     }
+    },
+    "type": "object",
+    "required": [
+     "key",
+     "id",
+     "name",
+     "restaurant_id"
+    ],
+    "title": "Dish"
+   },
+   "HTTPValidationError": {
+    "properties": {
+     "detail": {
+      "items": {
+       "$ref": "#/components/schemas/ValidationError"
+      },
+      "type": "array",
+      "title": "Detail"
+     }
+    },
+    "type": "object",
+    "title": "HTTPValidationError"
+   },
+   "KeyIn": {
+    "properties": {
+     "key": {
+      "type": "string",
+      "title": "Key"
+     }
+    },
+    "type": "object",
+    "required": [
+     "key"
+    ],
+    "title": "KeyIn"
+   },
+   "MessageIn": {
+    "properties": {
+     "text": {
+      "type": "string",
+      "maxLength": 1000,
+      "minLength": 1,
+      "title": "Text"
+     }
+    },
+    "type": "object",
+    "required": [
+     "text"
+    ],
+    "title": "MessageIn"
+   },
+   "Product": {
+    "properties": {
+     "kind": {
+      "type": "string",
+      "const": "product",
+      "title": "Kind",
+      "default": "product"
+     },
+     "key": {
+      "type": "string",
+      "title": "Key"
+     },
+     "spin_id": {
+      "type": "string",
+      "title": "Spin Id"
+     },
+     "sku_id": {
+      "type": "string",
+      "title": "Sku Id"
+     },
+     "name": {
+      "type": "string",
+      "title": "Name"
+     },
+     "brand": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Brand"
+     },
+     "pack": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Pack"
+     },
+     "price_paise": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Price Paise"
+     },
+     "mrp_paise": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Mrp Paise"
+     },
+     "rating": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Rating"
+     },
+     "image_url": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Image Url"
+     },
+     "in_stock": {
+      "type": "boolean",
+      "title": "In Stock",
+      "default": false
+     },
+     "max_quantity": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Max Quantity"
+     }
+    },
+    "type": "object",
+    "required": [
+     "key",
+     "spin_id",
+     "sku_id",
+     "name"
+    ],
+    "title": "Product"
+   },
+   "QuantityIn": {
+    "properties": {
+     "line_id": {
+      "type": "string",
+      "title": "Line Id"
+     },
+     "quantity": {
+      "type": "integer",
+      "maximum": 50.0,
+      "minimum": 0.0,
+      "title": "Quantity"
+     }
+    },
+    "type": "object",
+    "required": [
+     "line_id",
+     "quantity"
+    ],
+    "title": "QuantityIn"
+   },
+   "ResolveIn": {
+    "properties": {
+     "placed": {
+      "type": "boolean",
+      "title": "Placed"
+     }
+    },
+    "type": "object",
+    "required": [
+     "placed"
+    ],
+    "title": "ResolveIn"
+   },
+   "Restaurant": {
+    "properties": {
+     "kind": {
+      "type": "string",
+      "const": "restaurant",
+      "title": "Kind",
+      "default": "restaurant"
+     },
+     "key": {
+      "type": "string",
+      "title": "Key"
+     },
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "name": {
+      "type": "string",
+      "title": "Name"
+     },
+     "cuisines": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "title": "Cuisines",
+      "default": []
+     },
+     "rating": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Rating"
+     },
+     "cost_for_two": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Cost For Two"
+     },
+     "area": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Area"
+     },
+     "distance_km": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Distance Km"
+     },
+     "delivery_minutes": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Delivery Minutes"
+     },
+     "offer": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Offer"
+     },
+     "image_url": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Image Url"
+     },
+     "open": {
+      "type": "boolean",
+      "title": "Open",
+      "default": false
+     }
+    },
+    "type": "object",
+    "required": [
+     "key",
+     "id",
+     "name"
+    ],
+    "title": "Restaurant"
+   },
+   "Review": {
+    "properties": {
+     "approval_id": {
+      "type": "string",
+      "title": "Approval Id"
+     },
+     "snapshot_hash": {
+      "type": "string",
+      "title": "Snapshot Hash"
+     },
+     "status": {
+      "type": "string",
+      "title": "Status"
+     },
+     "service": {
+      "type": "string",
+      "enum": [
+       "food",
+       "instamart",
+       "dineout"
+      ],
+      "title": "Service"
+     },
+     "merchant": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Merchant"
+     },
+     "lines": {
+      "items": {
+       "$ref": "#/components/schemas/SnapshotLine"
+      },
+      "type": "array",
+      "title": "Lines"
+     },
+     "charges": {
+      "items": {
+       "$ref": "#/components/schemas/Charge"
+      },
+      "type": "array",
+      "title": "Charges"
+     },
+     "total_paise": {
+      "type": "integer",
+      "title": "Total Paise"
+     },
+     "destination": {
+      "type": "string",
+      "title": "Destination"
+     },
+     "payment_method": {
+      "type": "string",
+      "title": "Payment Method"
+     },
+     "expires_at": {
+      "type": "number",
+      "title": "Expires At"
+     },
+     "order_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Order Id"
+     },
+     "detail": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Detail"
+     },
+     "can_place": {
+      "type": "boolean",
+      "title": "Can Place",
+      "default": true
+     }
+    },
+    "type": "object",
+    "required": [
+     "approval_id",
+     "snapshot_hash",
+     "status",
+     "service",
+     "merchant",
+     "lines",
+     "charges",
+     "total_paise",
+     "destination",
+     "payment_method",
+     "expires_at"
+    ],
+    "title": "Review"
+   },
+   "ReviewBlock": {
+    "properties": {
+     "type": {
+      "type": "string",
+      "const": "review",
+      "title": "Type",
+      "default": "review"
+     },
+     "review": {
+      "$ref": "#/components/schemas/Review"
+     }
+    },
+    "type": "object",
+    "required": [
+     "review"
+    ],
+    "title": "ReviewBlock"
+   },
+   "ReviewIn": {
+    "properties": {
+     "service": {
+      "type": "string",
+      "enum": [
+       "food",
+       "instamart",
+       "dineout"
+      ],
+      "title": "Service"
+     },
+     "slot_key": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Slot Key"
+     },
+     "guests": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Guests"
+     }
+    },
+    "type": "object",
+    "required": [
+     "service"
+    ],
+    "title": "ReviewIn"
+   },
+   "SessionInfo": {
+    "properties": {
+     "token": {
+      "type": "string",
+      "title": "Token"
+     },
+     "has_openai_key": {
+      "type": "boolean",
+      "title": "Has Openai Key"
+     },
+     "can_place": {
+      "type": "boolean",
+      "title": "Can Place"
+     },
+     "limit_paise": {
+      "type": "integer",
+      "title": "Limit Paise"
+     },
+     "test_data": {
+      "type": "boolean",
+      "title": "Test Data"
+     }
+    },
+    "type": "object",
+    "required": [
+     "token",
+     "has_openai_key",
+     "can_place",
+     "limit_paise",
+     "test_data"
+    ],
+    "title": "SessionInfo"
+   },
+   "Slot": {
+    "properties": {
+     "kind": {
+      "type": "string",
+      "const": "slot",
+      "title": "Kind",
+      "default": "slot"
+     },
+     "key": {
+      "type": "string",
+      "title": "Key"
+     },
+     "restaurant_id": {
+      "type": "string",
+      "title": "Restaurant Id"
+     },
+     "restaurant_name": {
+      "type": "string",
+      "title": "Restaurant Name"
+     },
+     "date": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Date"
+     },
+     "time": {
+      "type": "string",
+      "title": "Time"
+     },
+     "meal": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Meal"
+     },
+     "slot_id": {
+      "type": "integer",
+      "title": "Slot Id"
+     },
+     "item_id": {
+      "type": "string",
+      "title": "Item Id"
+     },
+     "reservation_time": {
+      "type": "integer",
+      "title": "Reservation Time"
+     },
+     "deal": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Deal"
+     },
+     "free": {
+      "type": "boolean",
+      "title": "Free",
+      "default": false
+     },
+     "fee_text": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Fee Text"
+     },
+     "available": {
+      "type": "boolean",
+      "title": "Available",
+      "default": false
+     },
+     "latitude": {
+      "type": "number",
+      "title": "Latitude"
+     },
+     "longitude": {
+      "type": "number",
+      "title": "Longitude"
+     }
+    },
+    "type": "object",
+    "required": [
+     "key",
+     "restaurant_id",
+     "restaurant_name",
+     "time",
+     "slot_id",
+     "item_id",
+     "reservation_time",
+     "latitude",
+     "longitude"
+    ],
+    "title": "Slot"
+   },
+   "SlotsIn": {
+    "properties": {
+     "key": {
+      "type": "string",
+      "title": "Key"
+     },
+     "date": {
+      "type": "string",
+      "format": "date",
+      "title": "Date"
+     }
+    },
+    "type": "object",
+    "required": [
+     "key",
+     "date"
+    ],
+    "title": "SlotsIn"
+   },
+   "SnapshotLine": {
+    "properties": {
+     "name": {
+      "type": "string",
+      "title": "Name"
+     },
+     "detail": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Detail"
+     },
+     "quantity": {
+      "type": "integer",
+      "title": "Quantity"
+     },
+     "amount_paise": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Amount Paise"
+     }
+    },
+    "type": "object",
+    "required": [
+     "name",
+     "quantity"
+    ],
+    "title": "SnapshotLine"
+   },
+   "ValidationError": {
+    "properties": {
+     "loc": {
+      "items": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "integer"
+        }
+       ]
+      },
+      "type": "array",
+      "title": "Location"
+     },
+     "msg": {
+      "type": "string",
+      "title": "Message"
+     },
+     "type": {
+      "type": "string",
+      "title": "Error Type"
+     },
+     "input": {
+      "title": "Input"
+     },
+     "ctx": {
+      "type": "object",
+      "title": "Context"
+     }
+    },
+    "type": "object",
+    "required": [
+     "loc",
+     "msg",
+     "type"
+    ],
+    "title": "ValidationError"
+   },
+   "Venue": {
+    "properties": {
+     "kind": {
+      "type": "string",
+      "const": "venue",
+      "title": "Kind",
+      "default": "venue"
+     },
+     "key": {
+      "type": "string",
+      "title": "Key"
+     },
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "name": {
+      "type": "string",
+      "title": "Name"
+     },
+     "cuisines": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "title": "Cuisines",
+      "default": []
+     },
+     "rating": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Rating"
+     },
+     "cost_for_two": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Cost For Two"
+     },
+     "area": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Area"
+     },
+     "distance": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Distance"
+     },
+     "offer": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Offer"
+     },
+     "image_url": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Image Url"
+     },
+     "latitude": {
+      "type": "number",
+      "title": "Latitude"
+     },
+     "longitude": {
+      "type": "number",
+      "title": "Longitude"
+     }
+    },
+    "type": "object",
+    "required": [
+     "key",
+     "id",
+     "name",
+     "latitude",
+     "longitude"
+    ],
+    "title": "Venue"
+   }
+  }
+ }
+}
