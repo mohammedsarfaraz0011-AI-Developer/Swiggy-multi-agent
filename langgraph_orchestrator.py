@@ -10,40 +10,61 @@ An order is sent only after you approve its exact bill.
 """
 
 import asyncio
+import json
+import logging
+import re
+import secrets
 import uuid
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import date
-from typing import Annotated, Any, Protocol, TypedDict
+from datetime import date as Date
+from typing import Annotated, Any, Literal, Protocol, TypedDict
 
 import langsmith
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, StreamingResponse
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
+from langchain_core.tracers.langchain import LangChainTracer
+from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import Command, interrupt
+from langsmith.address import agent_address
 from pydantic import BaseModel, Field
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from swiggy_sub_agents import (
     SUB_AGENT_PROMPTS,
+    Address,
     Addresses,
     AgentName,
     AgentResult,
+    Answer,
     AppError,
     Approval,
     Block,
     CardsBlock,
+    Cart,
     CartBlock,
     Carts,
     Charge,
     Conversation,
+    Dish,
     Facts,
     Gateway,
     Ledger,
+    LoginRequired,
     Rejected,
+    Restaurant,
     Review,
     ReviewBlock,
+    Service,
     Settings,
     Slot,
     Snapshot,
@@ -52,6 +73,8 @@ from swiggy_sub_agents import (
     SwiggyUnavailable,
     Toolbox,
     ToolFailed,
+    Venue,
+    load_settings,
     log,
     rupees,
     to_paise,
@@ -553,3 +576,316 @@ def _day(text: str | None) -> str | None:
     except ValueError:
         return None
     return day.isoformat() if day >= date.today() else None
+
+
+# ================================================================================================
+# Web API
+# ================================================================================================
+
+CartService = Literal["food", "instamart"]
+
+
+class SessionInfo(BaseModel):
+    token: str
+    has_openai_key: bool
+    can_place: bool
+    limit_paise: int
+    test_data: bool  # True when this backend is not connected to Swiggy. The page says so.
+
+
+class MessageIn(BaseModel):
+    text: str = Field(min_length=1, max_length=1000)
+
+
+class AddressIn(BaseModel):
+    address_id: str
+
+
+class KeyIn(BaseModel):
+    key: str
+
+
+class SlotsIn(BaseModel):
+    key: str
+    date: Date
+
+
+class AddIn(BaseModel):
+    key: str
+    quantity: int = Field(default=1, ge=1, le=20)
+    selections: dict[str, str] = {}
+
+
+class QuantityIn(BaseModel):
+    line_id: str
+    quantity: int = Field(ge=0, le=50)
+
+
+class ReviewIn(BaseModel):
+    service: Service
+    slot_key: str | None = None
+    guests: int | None = None
+
+
+class ApproveIn(BaseModel):
+    snapshot_hash: str
+
+
+class ResolveIn(BaseModel):
+    placed: bool
+
+
+class MissingAssistant:
+    async def route(self, *_args) -> None:
+        raise AppError("OPENAI_API_KEY is empty. Add it to .env, save the file, and restart the "
+                       "backend.")
+
+    act = route
+
+
+def _assistant(settings: Settings) -> Assistant:
+    key = settings.openai_api_key.get_secret_value()
+    if not key:
+        return MissingAssistant()
+    return OpenAIAssistant(ChatOpenAI(model=settings.openai_model, api_key=key, timeout=45,
+                                      max_retries=2))
+
+
+class Tracing:
+    """Sends chats to LangSmith, so that they can be inspected and evaluated.
+
+    A live chat can hold a name, phone number or address anywhere in its text, so live traces carry
+    no text at all: only agent and tool names, timing, token counts and the type of an error.
+    Test data has nothing to hide, so there the whole conversation is sent.
+    """
+
+    def __init__(self, settings: Settings, test_data: bool) -> None:
+        self._address = agent_address(settings.langsmith_agent_id,
+                                      settings.langsmith_agent_environment)
+        self._metadata = {"data": "test" if test_data else "live", "model": settings.openai_model}
+        self.client = langsmith.Client(
+            settings.langsmith_endpoint, api_key=settings.langsmith_api_key.get_secret_value(),
+            hide_inputs=not test_data, hide_outputs=not test_data,
+            anonymizer=None if test_data else self._error_type_only)
+
+    @staticmethod
+    def _error_type_only(data: dict[str, Any]) -> dict[str, Any]:
+        """LangSmith passes errors and metadata through here. Error text can quote the input."""
+        if isinstance(error := data.get("error"), str):
+            names = re.findall(r"^(?:\w+\.)*(\w*(?:Error|Exception))\b", error, re.MULTILINE)
+            return data | {"error": names[-1] if names else "Error"}
+        return data
+
+    def tracer(self) -> LangChainTracer:
+        return LangChainTracer(client=self.client, address=self._address, metadata=self._metadata)
+
+    async def close(self) -> None:
+        await asyncio.to_thread(self.client.close, 5)
+
+
+def _tracing(settings: Settings, test_data: bool) -> Tracing | None:
+    # Only `Tracing` may send traces. This stops LANGSMITH_TRACING=true in .env from also starting
+    # the library's own tracing, which would send live text and checkouts.
+    langsmith.configure(enabled=False)
+    if not settings.langsmith_tracing or not settings.langsmith_api_key.get_secret_value():
+        return None
+    return Tracing(settings, test_data)
+
+
+class Services:
+    """Everything the web app and the terminal share. Only `tests/` passes `targets`."""
+
+    def __init__(self, settings: Settings, targets: Callable[[str], Any] | None = None,
+                 assistant: Assistant | None = None, reconcile_wait: float = 3) -> None:
+        self.settings = settings
+        self.token = secrets.token_urlsafe(32)
+        self.test_data = targets is not None
+        self.tracing = _tracing(settings, self.test_data)
+        self.ledger = Ledger(settings.ledger_path)
+        self.gateway = Gateway(settings, self.ledger, targets)
+        self.carts = Carts(self.gateway)
+        self.addresses = Addresses(self.gateway)
+        builder = SnapshotBuilder(settings, self.gateway, self.carts)
+        self.checkout = Checkout(settings, self.gateway, self.ledger, builder, reconcile_wait)
+        self.graph = LangGraphOrchestrator(assistant or _assistant(settings), self.gateway,
+                                           self.carts, self.checkout, self.addresses, self.tracing)
+
+    async def close(self) -> None:
+        await self.gateway.close()
+        if self.tracing:
+            await self.tracing.close()
+
+    async def confirm(self, talk: Conversation, change_id: str) -> Answer:
+        if change_id in talk.address_changes:
+            return Answer(message=await self.addresses.confirm(talk, change_id))
+        return Answer(message="", blocks=await self.carts.confirm(talk, change_id))
+
+
+def create_app(services: Services | None = None) -> FastAPI:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    for noisy in ("httpx", "httpx2", "mcp", "fastmcp"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+    s = services or Services(load_settings())
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        await s.checkout.recover()
+        yield
+        await s.close()
+
+    async def guard(request: Request, x_session_token: Annotated[str, Header()] = "") -> None:
+        """Every request except GET /session needs the token, and changes need our origin."""
+        if not secrets.compare_digest(x_session_token.encode(), s.token.encode()):
+            raise HTTPException(403, "Reload the page to continue.")
+        if request.method != "GET" and request.headers.get("origin") != s.settings.web_origin:
+            raise HTTPException(403, "This request did not come from the app.")
+
+    app = FastAPI(title="Food Stori", lifespan=lifespan)
+    app.state.services = s
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+    app.add_middleware(CORSMiddleware, allow_origins=[s.settings.web_origin],
+                       allow_methods=["GET", "POST"],
+                       allow_headers=["content-type", "x-session-token"])
+    guarded = [Depends(guard)]
+
+    @app.exception_handler(AppError)
+    async def show_error(_request: Request, exc: AppError) -> JSONResponse:
+        status = 409 if isinstance(exc, Rejected) else 502
+        if isinstance(exc, LoginRequired):
+            status = 401
+        return JSONResponse({"detail": str(exc)}, status)
+
+    @app.get("/session")
+    async def session(request: Request) -> SessionInfo:
+        if request.headers.get("origin") != s.settings.web_origin:
+            raise HTTPException(403, "Open the app to start a session.")
+        return SessionInfo(
+            token=s.token, has_openai_key=bool(s.settings.openai_api_key.get_secret_value()),
+            can_place=s.settings.transactions_enabled, limit_paise=s.settings.max_order_paise,
+            test_data=s.test_data)
+
+    @app.get("/health", dependencies=guarded)
+    async def health() -> dict[str, str]:
+        """Connect to each service in turn and say what happened."""
+        report = {}
+        for server in ("food", "instamart", "dineout"):
+            try:
+                report[server] = f"connected, {len(await s.gateway.tools(server))} allowed tools"
+            except AppError as exc:
+                report[server] = str(exc)
+        return report
+
+    @app.get("/addresses", dependencies=guarded)
+    async def addresses() -> list[Address]:
+        return await s.addresses.list()
+
+    @app.post("/threads/{thread_id}/address", dependencies=guarded)
+    async def choose_address(thread_id: str, body: AddressIn) -> Address:
+        return await s.addresses.choose(s.graph.talk(thread_id), body.address_id)
+
+    @app.post("/threads/{thread_id}/messages", dependencies=guarded)
+    async def message(thread_id: str, body: MessageIn) -> StreamingResponse:
+        async def events() -> AsyncIterator[str]:
+            try:
+                async for event in s.graph.stream(thread_id, body.text):
+                    yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+            except AppError as exc:
+                yield f"data: {json.dumps({'type': 'error', 'message': str(exc)})}\n\n"
+            except Exception as exc:
+                log.error("message failed: %s", type(exc).__name__)
+                text = (f"The assistant failed ({type(exc).__name__}). Nothing was ordered. "
+                        "Please try again.")
+                yield f"data: {json.dumps({'type': 'error', 'message': text})}\n\n"
+            yield 'data: {"type": "done"}\n\n'
+
+        return StreamingResponse(events(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-store"})
+
+    @app.post("/threads/{thread_id}/menu", dependencies=guarded)
+    async def menu(thread_id: str, body: KeyIn) -> Answer:
+        talk = s.graph.talk(thread_id)
+        card = talk.facts.get(body.key)
+        if not isinstance(card, Restaurant):
+            raise Rejected("Search for that restaurant again.")
+        cards = await Toolbox("food", talk, s.gateway, s.carts, s.addresses).read(
+            "get_restaurant_menu", {"restaurantId": card.id})
+        return Answer(message=f"Menu from {card.name}.", blocks=[
+            CardsBlock(service="food", title=card.name, cards=cards[:40])])
+
+    @app.post("/threads/{thread_id}/dish", dependencies=guarded)
+    async def dish(thread_id: str, body: KeyIn) -> Dish:
+        talk = s.graph.talk(thread_id)
+        card = talk.facts.get(body.key)
+        if not isinstance(card, Dish):
+            raise Rejected("Search for that dish again.")
+        return card if card.details_loaded else await s.carts.load_details(talk, card)
+
+    @app.post("/threads/{thread_id}/slots", dependencies=guarded)
+    async def slots(thread_id: str, body: SlotsIn) -> Answer:
+        talk = s.graph.talk(thread_id)
+        card = talk.facts.get(body.key)
+        if not isinstance(card, Venue):
+            raise Rejected("Search for that restaurant again.")
+        day = body.date.isoformat()
+        cards = await Toolbox("dineout", talk, s.gateway, s.carts, s.addresses).read(
+            "get_available_slots", {"restaurantId": card.id, "date": day})
+        same_day = [c for c in cards if isinstance(c, Slot) and c.date in (None, day)]
+        if not same_day:
+            return Answer(message=f"{card.name} has no table times on {day}.")
+        return Answer(message=f"Times at {card.name}.", blocks=[
+            CardsBlock(service="dineout", title=card.name, cards=same_day)])
+
+    @app.get("/threads/{thread_id}/carts/{service}", dependencies=guarded)
+    async def cart(thread_id: str, service: CartService) -> Cart:
+        return await s.carts.read(service, s.graph.talk(thread_id))
+
+    @app.post("/threads/{thread_id}/carts/add", dependencies=guarded)
+    async def add(thread_id: str, body: AddIn) -> Answer:
+        blocks = await s.carts.add(s.graph.talk(thread_id), body.key, body.quantity,
+                                   body.selections)
+        return Answer(message="", blocks=blocks)
+
+    @app.post("/threads/{thread_id}/carts/{service}/quantity", dependencies=guarded)
+    async def quantity(thread_id: str, service: CartService, body: QuantityIn) -> Answer:
+        """The plus, minus and remove buttons. Pressing one is the confirmation."""
+        blocks = await s.carts.set_quantity(s.graph.talk(thread_id), service, body.line_id,
+                                            body.quantity, from_button=True)
+        return Answer(message="", blocks=blocks)
+
+    @app.post("/threads/{thread_id}/carts/{service}/clear", dependencies=guarded)
+    async def clear(thread_id: str, service: CartService) -> Answer:
+        return Answer(message="", blocks=await s.carts.clear(s.graph.talk(thread_id), service))
+
+    @app.post("/threads/{thread_id}/changes/{change_id}/confirm", dependencies=guarded)
+    async def confirm(thread_id: str, change_id: str) -> Answer:
+        return await s.confirm(s.graph.talk(thread_id), change_id)
+
+    @app.post("/threads/{thread_id}/reviews", dependencies=guarded)
+    async def review(thread_id: str, body: ReviewIn) -> Review:
+        talk = s.graph.talk(thread_id)
+        slot = talk.facts.get(body.slot_key) if body.slot_key else None
+        return await s.checkout.start(Purchase(
+            body.service, talk, slot if isinstance(slot, Slot) else None, body.guests))
+
+    @app.get("/approvals/unresolved", dependencies=guarded)
+    async def unresolved() -> list[Review]:
+        return s.checkout.unresolved()
+
+    @app.get("/approvals/{approval_id}", dependencies=guarded)
+    async def approval(approval_id: str) -> Review:
+        return s.checkout.review(approval_id)
+
+    @app.post("/approvals/{approval_id}/approve", dependencies=guarded)
+    async def approve(approval_id: str, body: ApproveIn) -> Review:
+        # Closing the browser tab must not cancel an order halfway.
+        return await asyncio.shield(s.checkout.approve(approval_id, body.snapshot_hash))
+
+    @app.post("/approvals/{approval_id}/reject", dependencies=guarded)
+    async def reject(approval_id: str) -> Review:
+        return s.checkout.reject(approval_id)
+
+    @app.post("/approvals/{approval_id}/resolve", dependencies=guarded)
+    async def resolve(approval_id: str, body: ResolveIn) -> Review:
+        return s.checkout.resolve(approval_id, body.placed)
+
+    return app
