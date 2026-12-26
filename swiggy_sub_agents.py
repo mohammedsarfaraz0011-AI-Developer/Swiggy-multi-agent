@@ -5,13 +5,17 @@ This file holds the MCP client, the tool policy, the tools, the system prompts a
 terminal. No sub agent can place an order.
 """
 
+import asyncio
 import hashlib
 import json
 import logging
+import random
 import re
 import sqlite3
 import time
 import uuid
+import warnings
+from collections.abc import Callable
 from contextlib import closing
 from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
@@ -20,6 +24,9 @@ from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
+from fastmcp.client import Client
+from fastmcp.client.transports import StreamableHttpTransport
+from langchain_core._api import LangChainBetaWarning
 from mcp.client.oauth import BrowserAuth, FileOAuthStore
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -634,3 +641,155 @@ class Ledger:
         with self._db() as db:
             db.execute("UPDATE approvals SET status='EXPIRED'"
                        " WHERE status IN ('PENDING','APPROVED')")
+
+
+# ================================================================================================
+# Swiggy MCP client
+# ================================================================================================
+
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore", LangChainBetaWarning)
+    from langchain.mcp import MCPAdapter
+
+
+TIMEOUT_SECONDS = 25
+READ_BUDGET_SECONDS = 30
+
+
+class Gateway:
+    def __init__(
+        self,
+        settings: Settings,
+        ledger: Ledger,
+        targets: Callable[[str], Any] | None = None,
+    ) -> None:
+        """The app always connects to Swiggy. Only the tests pass `targets`."""
+        self._settings = settings
+        self._ledger = ledger
+        self._targets = targets
+        self._auth = make_auth(interactive=False) if targets is None else None
+        self._adapters: dict[str, MCPAdapter] = {}
+        self._schemas: dict[str, dict[str, Any]] = {}
+        self._connecting = asyncio.Lock()  # One lock, since Swiggy asks for one server at a time.
+
+    async def tools(self, server: str) -> dict[str, Any]:
+        """Return the discovered LangChain tools, by name, that policy allows at all."""
+        await self._connect(server)
+        return self._schemas[server]
+
+    async def _connect(self, server: str) -> MCPAdapter:
+        async with self._connecting:
+            if adapter := self._adapters.get(server):
+                return adapter
+            adapter = MCPAdapter(Client(await self._target(server), timeout=TIMEOUT_SECONDS))
+            try:
+                await adapter.__aenter__()
+                discovered = await adapter.list_tools()
+            except Exception as exc:
+                log.warning("connect server=%s failed=%s", server, type(exc).__name__)
+                raise SwiggyUnavailable(
+                    f"Swiggy refused or dropped the connection to {server.title()}. "
+                    "Nothing was changed."
+                ) from exc
+            allowed = {}
+            for tool in discovered:
+                if classify(server, tool.name) is ToolClass.BLOCKED:
+                    log.info("blocked unlisted tool server=%s tool=%s", server, tool.name)
+                else:
+                    allowed[tool.name] = tool
+            self._adapters[server], self._schemas[server] = adapter, allowed
+            return adapter
+
+    async def _target(self, server: str) -> Any:
+        if self._targets:
+            return self._targets(server)
+        url = swiggy_url(self._settings, server)
+        auth = self._auth.for_server(url)
+        if await auth.get_tokens() is None:
+            raise LoginRequired(
+                f"Log in to Swiggy {server.title()} first. In a terminal, run: "
+                f".venv\\Scripts\\python langgraph_orchestrator.py login {server}"
+            )
+        return StreamableHttpTransport(url, auth=auth)
+
+    async def read(self, server: str, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        """Call a read-only tool. Retries when Swiggy is unavailable."""
+        self._require(server, tool, ToolClass.READ)
+        deadline = time.monotonic() + READ_BUDGET_SECONDS
+        delay = 0.5
+        while True:
+            try:
+                return await self._call(server, tool, args)
+            except SwiggyUnavailable:
+                wait = delay * random.uniform(0.75, 1.25)
+                if time.monotonic() + wait > deadline or delay > 2:
+                    raise
+                await asyncio.sleep(wait)
+                delay *= 2
+
+    async def change_cart(self, server: str, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        """Call a cart tool once. The caller re-reads the cart to see what happened."""
+        self._require(server, tool, ToolClass.CART)
+        return await self._call(server, tool, args)
+
+    async def change_address(self, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        """Create or delete a saved address, once. Only `Addresses.confirm` calls this."""
+        self._require("food", tool, ToolClass.ADDRESS)
+        return await self._call("food", tool, args)
+
+    async def transact(self, approval_id: str) -> dict[str, Any]:
+        """Send the one placement call that this approval allows. Never retried.
+
+        The call comes from the ledger, not from the caller, so nothing else can be sent.
+        """
+        record = self._ledger.get(approval_id)
+        self._require(record.server, record.tool, ToolClass.TRANSACTION)
+        if not self._settings.transactions_enabled:
+            raise ToolBlocked("Real orders are switched off (TRANSACTIONS_ENABLED=false).")
+        if record.total_paise > self._settings.max_order_paise:
+            raise ToolBlocked("The total is above the spending limit.")
+        await self.tools(record.server)  # Connect before the point of no return.
+        if not self._ledger.mark_sent(approval_id):
+            raise ToolBlocked("This approval was already used.")
+        return await self._call(record.server, record.tool, record.arguments)
+
+    def _require(self, server: str, tool: str, expected: ToolClass) -> None:
+        if classify(server, tool) is not expected:
+            log.warning("policy refused server=%s tool=%s", server, tool)
+            raise ToolBlocked(f"The tool {tool} is not allowed here.")
+
+    async def _call(self, server: str, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        call_id, started, status = uuid.uuid4().hex[:8], time.monotonic(), "error"
+        try:
+            adapter = await self._connect(server)
+            if tool not in self._schemas[server]:
+                raise ToolBlocked(f"Swiggy does not offer {tool} on this account right now.")
+            result = await adapter.client.call_tool(tool, args, raise_on_error=False)
+            data = read_tool_data(result)
+            status = "ok"
+            return data
+        except AppError as exc:
+            status = type(exc).__name__
+            raise
+        except Exception as exc:
+            status = type(exc).__name__
+            await self._drop(server)
+            raise SwiggyUnavailable("Swiggy did not answer properly.") from exc
+        finally:
+            log.info(
+                "call id=%s server=%s tool=%s args=%s ms=%d status=%s",
+                call_id, server, tool, sorted(args), (time.monotonic() - started) * 1000, status,
+            )
+
+    async def _drop(self, server: str) -> None:
+        """Forget a broken connection, so that the next call opens a new one."""
+        adapter = self._adapters.pop(server, None)
+        if adapter:
+            try:
+                await adapter.__aexit__(None, None, None)
+            except Exception as exc:
+                log.info("closing server=%s raised %s", server, type(exc).__name__)
+
+    async def close(self) -> None:
+        for server in list(self._adapters):
+            await self._drop(server)
