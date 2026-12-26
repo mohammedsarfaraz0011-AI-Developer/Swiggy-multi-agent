@@ -6,6 +6,7 @@ terminal. No sub agent can place an order.
 """
 
 import asyncio
+import copy
 import hashlib
 import json
 import logging
@@ -29,8 +30,9 @@ from dotenv import load_dotenv
 from fastmcp.client import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from langchain_core._api import LangChainBetaWarning
+from langchain_core.tools import BaseTool, StructuredTool
 from mcp.client.oauth import BrowserAuth, FileOAuthStore
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # ================================================================================================
@@ -1428,3 +1430,198 @@ class Addresses:
         if change.new:
             return "Your address was updated." if change.delete else "Your address was saved."
         return "The address was deleted."
+
+
+# ================================================================================================
+# Sub agent tools
+# ================================================================================================
+
+_HIDDEN = {"image_url", "latitude", "longitude", "details_loaded", "variant_format", "kind", "id",
+           "sku_id", "spin_id", "slot_id", "item_id", "reservation_time"}
+_FILLED_BY_CODE = {
+    "food": {"addressId", "latitude", "longitude"},
+    "instamart": {"addressId", "latitude", "longitude"},
+}
+_MAX_FOR_MODEL = 30
+
+
+def for_model(card: Card) -> dict[str, Any]:
+    data = card.model_dump(exclude=_HIDDEN, exclude_none=True)
+    for name in ("price_paise", "mrp_paise"):
+        if name in data:
+            data[name.replace("_paise", "_rupees")] = data.pop(name) / 100
+    return data
+
+
+@dataclass
+class Toolbox:
+    domain: str
+    talk: Conversation
+    gateway: Gateway
+    carts: Carts
+    addresses: Addresses
+    blocks: list[Block] = field(default_factory=list)
+    slots: list[Card] = field(default_factory=list)
+
+    async def read(self, tool: str, args: dict[str, Any]) -> list[Card]:
+        """Call a Swiggy read tool, adding what the model must not choose."""
+        if tool not in AGENT_TOOLS[self.domain]:
+            raise Rejected(f"{tool} is not available here.")
+        args = dict(args)
+        if self.domain != "dineout":
+            args["addressId"] = self.talk.address_id
+        elif tool == "get_available_slots":
+            venue = self.talk.facts.get(f"venue:{args.get('restaurantId')}")
+            if not isinstance(venue, Venue):
+                raise Rejected("Search for the restaurant first, and use its key's number.")
+            args |= {"latitude": venue.latitude, "longitude": venue.longitude}
+        data = await self.gateway.read(self.domain, tool, args)
+        cards = self.talk.facts.capture(tool, data, args)
+        if tool == "get_available_slots":
+            self.slots = [c for c in cards if c.date in (None, args.get("date"))] or cards
+        return cards
+
+    async def add(self, key: str, quantity: int = 1) -> str:
+        if quantity < 1:
+            raise Rejected("Quantity must be at least 1.")
+        return self._show(await self.carts.add(self.talk, key, quantity))
+
+    async def set_quantity(self, line_id: str, quantity: int) -> str:
+        if quantity < 0:
+            raise Rejected("Quantity cannot be negative.")
+        return self._show(await self.carts.set_quantity(
+            self.talk, self.domain, line_id, quantity, from_button=False))
+
+    async def view_cart(self) -> str:
+        return self._describe(await self.carts.read(self.domain, self.talk))
+
+    def _show(self, blocks: list[Block]) -> str:
+        self.blocks = [b for b in self.blocks if b.type != "cart"] + blocks
+        block = blocks[0]
+        if isinstance(block, CartBlock):
+            return "Done. " + self._describe(block.cart)
+        return "Not done yet: the app is asking the user to confirm, because this removes items."
+
+    @staticmethod
+    def _describe(cart: Any) -> str:
+        return json.dumps({
+            "cart": [x.model_dump(include={"id", "name", "detail", "quantity"})
+                     for x in cart.lines],
+            "problems": cart.problems,
+        }, ensure_ascii=False)
+
+    async def list_addresses(self) -> str:
+        """Labels and areas only. The model does not need the door number."""
+        return json.dumps([{"key": f"address:{n}", "label": a.label,
+                            "area": ", ".join(a.line.split(",")[-2:]).strip()}
+                           for n, a in enumerate(await self.addresses.list(), 1)],
+                          ensure_ascii=False)
+
+    async def _address_id(self, key: str) -> str:
+        saved = await self.addresses.list()
+        number = key.removeprefix("address:")
+        if not number.isdigit() or not 1 <= int(number) <= len(saved):
+            raise Rejected("Use a key from list_addresses.")
+        return saved[int(number) - 1].id
+
+    async def _propose(self, new: NewAddress | None, old_key: str | None) -> str:
+        old = await self._address_id(old_key) if old_key else None
+        self.blocks = [await self.addresses.propose(self.talk, new, old)]
+        return "Not done yet: the app is asking the user to confirm."
+
+    async def create_address(self, **details: Any) -> str:
+        return await self._propose(_new_address(details), None)
+
+    async def update_address(self, key: str, **details: Any) -> str:
+        return await self._propose(_new_address(details), key)
+
+    async def delete_address(self, key: str) -> str:
+        return await self._propose(None, key)
+
+    def _address_tools(self) -> list[BaseTool]:
+        new = NewAddress.model_json_schema()
+        update = copy.deepcopy(new)
+        update["properties"]["key"] = {"type": "string", "description": "The address to replace."}
+        update["required"].append("key")
+        return [
+            StructuredTool.from_function(coroutine=_safe(call), name=name, description=text,
+                                         args_schema=schema)
+            for call, name, text, schema in (
+                (self.list_addresses, "list_addresses", "List the saved addresses.", _schema()),
+                (self.create_address, "create_address",
+                 "Prepare a new address. The app then asks the user to confirm.", new),
+                (self.update_address, "update_address",
+                 "Prepare a full replacement of a saved address. The app asks to confirm.", update),
+                (self.delete_address, "delete_address",
+                 "Prepare deleting a saved address. The app asks to confirm.",
+                 _schema(key="string")),
+            )
+        ]
+
+    async def langchain_tools(self) -> list[BaseTool]:
+        if self.domain == "address":
+            return self._address_tools()
+        found = await self.gateway.tools(self.domain)
+        names = sorted(AGENT_TOOLS[self.domain] & found.keys())
+        tools = [self._wrap(found[name]) for name in names]
+        if self.domain != "dineout":
+            tools += [
+                StructuredTool.from_function(
+                    coroutine=_safe(self.view_cart), name="view_cart",
+                    description="Read the current cart from Swiggy, with line ids.",
+                    args_schema=_schema()),
+                StructuredTool.from_function(
+                    coroutine=_safe(self.add), name="add_to_cart",
+                    description="Add an item the user picked, by its key.",
+                    args_schema=_schema(key="string", quantity="integer")),
+                StructuredTool.from_function(
+                    coroutine=_safe(self.set_quantity), name="set_cart_quantity",
+                    description="Set the quantity of a cart line, by line id. 0 removes it. "
+                                "The app asks the user before removing anything.",
+                    args_schema=_schema(line_id="string", quantity="integer")),
+            ]
+        return tools
+
+    def _wrap(self, tool: BaseTool) -> BaseTool:
+        schema = copy.deepcopy(tool.args_schema)
+        hidden = _FILLED_BY_CODE.get(self.domain, set())
+        if tool.name == "get_available_slots":
+            hidden = {"latitude", "longitude"}
+        for name in hidden:
+            schema.get("properties", {}).pop(name, None)
+        schema["required"] = [x for x in schema.get("required", []) if x not in hidden]
+
+        async def call(**kwargs: Any) -> str:
+            args = {k: v for k, v in kwargs.items() if v is not None and k not in hidden}
+            cards = await self.read(tool.name, args)
+            return json.dumps({"results": [for_model(c) for c in cards[:_MAX_FOR_MODEL]],
+                               "total": len(cards)}, ensure_ascii=False)
+
+        return StructuredTool.from_function(
+            coroutine=_safe(call), name=tool.name, description=tool.description,
+            args_schema=schema)
+
+
+def _new_address(details: dict[str, Any]) -> NewAddress:
+    try:
+        return NewAddress(**details)
+    except ValidationError as exc:
+        wrong = ", ".join(sorted({str(e["loc"][0]) for e in exc.errors()}))
+        raise Rejected(f"Missing or not valid: {wrong}. Ask the user for it.") from exc
+
+
+def _schema(**fields: str) -> dict[str, Any]:
+    return {"type": "object", "properties": {k: {"type": v} for k, v in fields.items()},
+            "required": list(fields)}
+
+
+def _safe(function: Any) -> Any:
+    """Give the model our own error text, so that it can explain the problem."""
+
+    async def call(**kwargs: Any) -> str:
+        try:
+            return await function(**kwargs)
+        except AppError as exc:
+            return f"Error: {exc}"
+
+    return call
