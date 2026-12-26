@@ -6,7 +6,10 @@ terminal. No sub agent can place an order.
 """
 
 import logging
+import re
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
 from pydantic import SecretStr
@@ -72,3 +75,26 @@ class ToolBlocked(AppError):
 
 class Rejected(AppError):
     """The request is not valid in the current state."""
+
+
+# ================================================================================================
+# Money
+# ================================================================================================
+
+_AMOUNT = re.compile(r"^(?:₹|Rs\.?|INR)?\s*(\d+(?:,\d+)*(?:\.\d+)?)$", re.IGNORECASE)
+
+
+def to_paise(value: Any) -> int | None:
+    """Convert rupees, as a number or text like "₹1,145.50", to paise."""
+    if isinstance(value, bool) or value is None:
+        return None
+    match = _AMOUNT.match(str(value).strip())
+    if not match:
+        return None
+    rupees = Decimal(match[1].replace(",", ""))
+    return int((rupees * 100).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+
+
+def rupees(paise: int) -> str:
+    whole, part = divmod(paise, 100)
+    return f"₹{whole:,}" + (f".{part:02d}" if part else "")
