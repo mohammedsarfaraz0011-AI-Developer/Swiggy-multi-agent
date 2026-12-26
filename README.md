@@ -6,7 +6,7 @@
 
 *Recorded with test data. No real order was placed.*
 
-**Contents:** [About](#-about-the-project) · [Tech Stack](#-tech-stack) · [Architecture](#%EF%B8%8F-system-architecture) · [Demo Walkthrough](#-demo-walkthrough) · [Results](#-results) · [Getting Started](#-getting-started) · [Status](#-status-and-limitations)
+**Contents:** [About](#-about-the-project) · [Tech Stack](#-tech-stack) · [Architecture](#%EF%B8%8F-system-architecture) · [LangGraph and LangChain](#-built-with-langgraph-and-langchain) · [Demo Walkthrough](#-demo-walkthrough) · [Results](#-results) · [Getting Started](#-getting-started) · [Status](#-status-and-limitations)
 
 ## 💫 About the Project
 
@@ -57,6 +57,26 @@
 
 Names and prices on the cards come from Swiggy's results, not from the model. The full design, with every tool and the order states, is in [Architecture](docs/ARCHITECTURE.md).
 
+## 🧩 Built with LangGraph and LangChain
+
+**LangGraph** decides what runs next. There are two graphs:
+
+- **Chat graph:** `orchestrator` sends each message to `food_agent`, `instamart_agent`, `dineout_agent` or `address_agent`. Two requests in one message run one after the other.
+- **Checkout graph:** `prepare_review`, `await_approval`, `revalidate`, `execute`. It pauses with `interrupt()` until you press Approve, and uses no model.
+
+**LangChain** runs the agents. One `create_agent` factory builds all four, each with its own prompt and tools.
+
+| Feature | Used for |
+|---|---|
+| `StateGraph` with conditional edges | Routing between agents |
+| `InMemorySaver` and `thread_id` | Keeping each conversation separate |
+| `interrupt()` and `Command(resume=...)` | Human approval before an order |
+| `get_stream_writer()` | Live progress in the chat |
+| `with_structured_output` and `ToolStrategy` | Typed answers instead of free text |
+| `MCPAdapter` and `StructuredTool` | Swiggy's MCP tools, wrapped so the model never sees an address ID |
+
+The full explanation is in [Built with LangGraph and LangChain](docs/LANGGRAPH_AND_LANGCHAIN.md).
+
 ## 🎬 Demo Walkthrough
 
 These are the steps from the demo recording. Everything shown is test data.
@@ -106,6 +126,8 @@ More detail: [How it works](docs/HOW_IT_WORKS.md) · [Tracing, cost and tests](d
 ## 📊 Results
 
 **Routing:** 35 of 35 messages sent to the right agent in the router evaluation of 25 December 2026, including Hinglish and unclear requests.
+
+**Tests:** 90 of 90 passed on a clean install on 26 December 2026. They cover the agents' tools, carts, checkout, safety rules and tracing, all against a fake Swiggy.
 
 **Cost and speed:** single runs in LangSmith, with test data and `gpt-4.1-mini`.
 

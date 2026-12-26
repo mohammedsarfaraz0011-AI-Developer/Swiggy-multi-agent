@@ -166,4 +166,4 @@ Swiggy's reference: [Authentication](https://mcp.swiggy.com/builders/docs/start/
 4. If it can spend money or make a commitment, send that step through the checkout workflow.
 5. Add messages for it to `tests/evals/router_eval.py` and run the evaluation.
 
-Next: [Tracing, cost and tests](OBSERVABILITY.md) · [How it works](HOW_IT_WORKS.md)
+Next: [Built with LangGraph and LangChain](LANGGRAPH_AND_LANGCHAIN.md) · [Tracing, cost and tests](OBSERVABILITY.md) · [How it works](HOW_IT_WORKS.md)
