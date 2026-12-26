@@ -1,14 +1,37 @@
-# Food Stori: a multi-agent assistant for Swiggy
+<div align="center">
 
-> Order food, buy groceries and book a table from one chat. A LangGraph orchestrator picks the right specialist agent, and nothing is ordered until you approve the bill.
+<img src="docs/images/banner.png" alt="Food Stori: one chat to order food, buy groceries and book a table. Nothing is ordered until you approve the bill." width="100%">
 
-![Ordering a biryani in Food Stori: the Food agent finds dishes, the cart shows the full bill, and the order is confirmed after approval](docs/demo.gif)
+<h1>Food Stori</h1>
 
-*Recorded with test data. No real order was placed.*
+<p><b>A multi-agent assistant for Swiggy, built with LangGraph, LangChain and MCP.</b><br>
+Ask in plain words. The right agent finds it. Nothing is ordered until you approve the bill.</p>
 
-**Contents:** [Features](#-features) · [How It Works](#%EF%B8%8F-how-it-works) · [Setup](#-setup) · [Tech Stack](#-tech-stack) · [Architecture](#%EF%B8%8F-system-architecture) · [LangGraph and LangChain](#-built-with-langgraph-and-langchain) · [Demo Walkthrough](#-demo-walkthrough) · [Results](#-results) · [Status](#-status-and-limitations)
+<img alt="Python 3.11" src="https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white">
+<img alt="LangGraph" src="https://img.shields.io/badge/LangGraph-orchestrator-1C3C3C?logo=langgraph&logoColor=white">
+<img alt="Next.js 16" src="https://img.shields.io/badge/Next.js-16-black?logo=nextdotjs&logoColor=white">
+<img alt="Licence: MIT" src="https://img.shields.io/badge/License-MIT-1F7A4D">
 
-## ✨ Features
+<p>
+<a href="#how-it-works">How it works</a> ·
+<a href="#setup">Setup</a> ·
+<a href="#system-architecture">Architecture</a> ·
+<a href="#demo-walkthrough">Demo</a> ·
+<a href="#results">Results</a> ·
+<a href="#documentation">Documentation</a>
+</p>
+
+<img src="docs/demo.gif" alt="Ordering a biryani in Food Stori: the Food agent finds dishes, the cart shows the full bill, and the order is confirmed after approval" width="85%">
+
+<p><i>Recorded with test data. No real order was placed.</i></p>
+
+| 4 agents | 35 of 35 | 90 of 90 | About $0.002 |
+|:---:|:---:|:---:|:---:|
+| Food, Instamart, Dineout, Address | test messages routed correctly | automated tests passed | per food search |
+
+</div>
+
+## Features
 
 - **One chat for three jobs.** Ask for dinner, groceries or a table in plain words.
 - **Automatic routing.** An orchestrator reads each message and hands it to the Food, Instamart, Dineout or Address agent.
@@ -17,7 +40,7 @@
 - **Limits enforced in code.** No order above ₹500, cash on delivery and free table bookings only. An approval expires after 5 minutes and works once.
 - **Traced in LangSmith.** See the route, tool calls, tokens and time of every chat. Live chats are sent without any text, and checkout is never traced.
 
-## ⚙️ How It Works
+## How It Works
 
 ```mermaid
 flowchart TB
@@ -47,9 +70,9 @@ flowchart TB
 | The total is above ₹500 | The order is refused |
 | Swiggy doesn't answer clearly | The order is never sent again. You're asked to check the Swiggy app |
 
-See it with real screens in the [demo walkthrough](#-demo-walkthrough), or read [How it works](docs/HOW_IT_WORKS.md) for more detail.
+See it with real screens in the [demo walkthrough](#demo-walkthrough), or read [How it works](docs/HOW_IT_WORKS.md) for more detail.
 
-## 🚀 Setup
+## Setup
 
 > The source code isn't published in this repository yet, so these steps need a copy of the project folder.
 
@@ -102,7 +125,8 @@ Food Stori: I found toned milk available in both 500 ml and 1 liter packs.
             [Sample Toned Milk, 1 ltr, ₹56]  [Sample Toned Milk, 500 ml, ₹29]
 ```
 
-### 6. Live mode (optional)
+<details>
+<summary><b>Live mode (optional)</b></summary>
 
 > **Live mode can place real orders, and they can't be cancelled from this app.** It hasn't completed a live request yet, because Swiggy currently refuses the requests after login.
 
@@ -123,7 +147,9 @@ Food Stori: I found toned milk available in both 500 ml and 1 liter packs.
 
 Real orders stay off until you set `TRANSACTIONS_ENABLED=true` in `.env`.
 
-### 7. Run the tests
+</details>
+
+### 6. Run the tests
 
 ```powershell
 .venv\Scripts\python -m pytest -q
@@ -131,7 +157,8 @@ Real orders stay off until you set `TRANSACTIONS_ENABLED=true` in `.env`.
 
 Something not working? See [troubleshooting](docs/SETUP.md#troubleshooting).
 
-### Environment Variables
+<details>
+<summary><b>Environment variables</b></summary>
 
 Put these in `.env`. Never commit that file.
 
@@ -147,7 +174,9 @@ Put these in `.env`. Never commit that file.
 | `LANGSMITH_AGENT_ID` | Agent name that traces appear under | `swiggy-agent` |
 | `LANGSMITH_AGENT_ENVIRONMENT` | Environment label on traces | `local` |
 
-## 💻 Tech Stack
+</details>
+
+## Tech Stack
 
 ![Python](https://img.shields.io/badge/python-3670A0?style=for-the-badge&logo=python&logoColor=ffdd54) ![FastAPI](https://img.shields.io/badge/FastAPI-005571?style=for-the-badge&logo=fastapi) ![LangGraph](https://img.shields.io/badge/LangGraph-1C3C3C?style=for-the-badge&logo=langgraph&logoColor=white) ![LangChain](https://img.shields.io/badge/LangChain-1C3C3C?style=for-the-badge&logo=langchain&logoColor=white) ![OpenAI](https://img.shields.io/badge/OpenAI-412991?style=for-the-badge) ![MCP](https://img.shields.io/badge/MCP-000000?style=for-the-badge&logo=modelcontextprotocol&logoColor=white) ![LangSmith](https://img.shields.io/badge/LangSmith-1C3C3C?style=for-the-badge) ![Pydantic](https://img.shields.io/badge/Pydantic-E92063?style=for-the-badge&logo=pydantic&logoColor=white) ![SQLite](https://img.shields.io/badge/sqlite-%2307405e.svg?style=for-the-badge&logo=sqlite&logoColor=white) ![Next.js](https://img.shields.io/badge/Next-black?style=for-the-badge&logo=next.js&logoColor=white) ![React](https://img.shields.io/badge/react-%2320232a.svg?style=for-the-badge&logo=react&logoColor=%2361DAFB) ![TypeScript](https://img.shields.io/badge/typescript-%23007ACC.svg?style=for-the-badge&logo=typescript&logoColor=white) ![CSS3](https://img.shields.io/badge/css3-%231572B6.svg?style=for-the-badge&logo=css3&logoColor=white) ![pytest](https://img.shields.io/badge/pytest-0A9EDC?style=for-the-badge&logo=pytest&logoColor=white) ![Git](https://img.shields.io/badge/git-%23F05033.svg?style=for-the-badge&logo=git&logoColor=white)
 
@@ -163,7 +192,7 @@ Put these in `.env`. Never commit that file.
 | Tracing | LangSmith |
 | Tests | pytest against a fake Swiggy, and a 35-message router evaluation |
 
-## 🏗️ System Architecture
+## System Architecture
 
 ![System architecture: the web chat sends a message through FastAPI to the LangGraph orchestrator, which routes it to one of four agents. Agents reach Swiggy through an MCP gateway. The Approve button starts a separate checkout workflow that uses no model.](docs/images/architecture.png)
 
@@ -179,7 +208,7 @@ Put these in `.env`. Never commit that file.
 
 Names and prices on the cards come from Swiggy's results, not from the model. The full design, with every tool and the order states, is in [Architecture](docs/ARCHITECTURE.md).
 
-## 🧩 Built with LangGraph and LangChain
+## Built with LangGraph and LangChain
 
 **LangGraph** decides what runs next. There are two graphs:
 
@@ -199,7 +228,7 @@ Names and prices on the cards come from Swiggy's results, not from the model. Th
 
 The full explanation is in [Built with LangGraph and LangChain](docs/LANGGRAPH_AND_LANGCHAIN.md).
 
-## 🎬 Demo Walkthrough
+## Demo Walkthrough
 
 These are the steps from the demo recording. Everything shown is test data.
 
@@ -223,9 +252,14 @@ Type "I need 1 liter of milk". The **Instamart agent** calls `search_products` a
 
 ![Adding milk to the cart and approving a ₹72 order](docs/groceries.gif)
 
+<details>
+<summary>Screenshots</summary>
+
 | Results | Cart |
 |---|---|
 | ![Two milk packs, 1 litre at ₹56 and 500 ml at ₹29](docs/screenshots/06-grocery-results.png) | ![Grocery cart with a total of ₹72](docs/screenshots/07-grocery-cart.png) |
+
+</details>
 
 ### 3. Book a table
 
@@ -233,9 +267,14 @@ Press **Eat out**, which asks for an Italian table for two in Jubilee Hills. The
 
 ![Booking a 9 PM table for two](docs/dineout.gif)
 
+<details>
+<summary>Screenshots</summary>
+
 | Results | Confirmed |
 |---|---|
 | ![Two Italian restaurants with rating, distance and a See times button](docs/screenshots/08-dineout-results.png) | ![Confirmed free table for two at 9 PM](docs/screenshots/09-booking-confirmed.png) |
+
+</details>
 
 ### 4. See what the agent did
 
@@ -245,7 +284,7 @@ Each message creates one trace in LangSmith. This one shows the biryani request:
 
 More detail: [How it works](docs/HOW_IT_WORKS.md) · [Tracing, cost and tests](docs/OBSERVABILITY.md)
 
-## 📊 Results
+## Results
 
 **Routing:** 35 of 35 messages sent to the right agent in the router evaluation of 25 December 2026, including Hinglish and unclear requests.
 
@@ -262,7 +301,10 @@ More detail: [How it works](docs/HOW_IT_WORKS.md) · [Tracing, cost and tests](d
 
 About 98 to 99% of the time in the three full searches is the model itself. The tools answer in about 0.01 s because this is test data, so live Swiggy calls will take longer.
 
-## 📁 Folder Structure
+## Folder Structure
+
+<details>
+<summary><b>Show the project layout</b></summary>
 
 ```text
 swiggy_multi_agent/
@@ -279,14 +321,16 @@ swiggy_multi_agent/
 └── requirements.txt
 ```
 
-## 🧠 Design Decisions
+</details>
+
+## Design Decisions
 
 - **An orchestrator with specialists, not one large agent.** Each agent sees only its own tools, so a grocery request never carries restaurant tools. The trade-off is one extra model call for routing, about 630 tokens and 1.5 to 2 seconds.
 - **The model can't place an order.** The ordering tools are never given to an agent, and typing "yes" in chat only opens the bill. The trade-off is one more click.
 - **An order is never sent twice.** If Swiggy's answer is unclear, the app checks the order history and otherwise asks you to check the Swiggy app. The trade-off is that some orders need a manual look.
 - **Cash on delivery and free bookings only.** This version handles no payments. Prepaid offers must be completed in the Swiggy app.
 
-## 🚧 Status and Limitations
+## Status and Limitations
 
 - **Working on test data.** Food, groceries, dineout, addresses and checkout all run end to end on a fake Swiggy server.
 - **Not yet proven on live Swiggy.** Login works for all three services, but Swiggy currently refuses the requests that follow it, so no live order has been placed.
@@ -294,15 +338,25 @@ swiggy_multi_agent/
 - Built for one user on their own computer. There are no accounts or hosting.
 - UPI, paid tables, coupons, live order tracking and cancelling an order are not built.
 
-## 🤝 Contributing
+## Documentation
+
+| Guide | What it covers |
+|---|---|
+| [Setup](docs/SETUP.md) | Install, demo mode, live mode and troubleshooting |
+| [How it works](docs/HOW_IT_WORKS.md) | Each flow, step by step |
+| [Architecture](docs/ARCHITECTURE.md) | Components, tools, order states and storage |
+| [LangGraph and LangChain](docs/LANGGRAPH_AND_LANGCHAIN.md) | Both graphs, the agents and typed answers |
+| [Tracing, cost and tests](docs/OBSERVABILITY.md) | Measured runs, evaluation and safety tests |
+
+## Contributing
 
 Pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). For big changes, open an issue first.
 
-## 📄 License
+## License
 
 [MIT](LICENSE)
 
-## 👤 Author
+## Author
 
 **Mohammed Sarfaraz Khan**, AI Developer, Hyderabad
 
