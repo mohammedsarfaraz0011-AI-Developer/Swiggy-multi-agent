@@ -1,7 +1,5 @@
 # Setup
 
-> The source code isn't published in this repository yet. These steps need a copy of the project folder.
-
 Start with the demo, which uses test data. Live mode is optional and covered below. Commands are for **Windows PowerShell**, run from the project folder. On macOS or Linux, use `.venv/bin/python` and forward slashes. `start.ps1` is Windows only, and the project hasn't been tested on other systems.
 
 ## 1. Get the prerequisites
@@ -16,6 +14,8 @@ Start with the demo, which uses test data. Live mode is optional and covered bel
 ## 2. Install
 
 ```powershell
+git clone https://github.com/mohammedsarfaraz0011-AI-Developer/Swiggy-multi-agent.git
+cd Swiggy-multi-agent
 python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 npm --prefix web install

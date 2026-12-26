@@ -74,8 +74,6 @@ See it with real screens in the [demo walkthrough](#demo-walkthrough), or read [
 
 ## Setup
 
-> The source code isn't published in this repository yet, so these steps need a copy of the project folder.
-
 ### 1. Install what you need
 
 | Need | Check it with |
@@ -89,9 +87,11 @@ You don't need a Swiggy account for the demo.
 
 ### 2. Install the project
 
-In Windows PowerShell, from the project folder:
+In Windows PowerShell:
 
 ```powershell
+git clone https://github.com/mohammedsarfaraz0011-AI-Developer/Swiggy-multi-agent.git
+cd Swiggy-multi-agent
 python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 npm --prefix web install
