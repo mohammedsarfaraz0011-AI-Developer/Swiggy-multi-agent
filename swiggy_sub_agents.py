@@ -462,3 +462,40 @@ def classify(server: str, tool: str) -> ToolClass:
     if tool in _TRANSACTION.get(server, ()):
         return ToolClass.TRANSACTION
     return ToolClass.BLOCKED
+
+
+# ================================================================================================
+# Reading tool results
+# ================================================================================================
+
+def _failed(payload: Any) -> bool:
+    return isinstance(payload, dict) and payload.get("success") is False
+
+
+def _message(payload: Any) -> str | None:
+    error = payload.get("error") if isinstance(payload, dict) else None
+    text = error.get("message") if isinstance(error, dict) else error
+    return text if isinstance(text, str) else None
+
+
+def read_tool_data(result: Any) -> dict[str, Any]:
+    structured = result.structured_content
+    text = next((b.text for b in result.content or [] if b.type == "text"), None)
+    try:
+        envelope = json.loads(text) if text else None
+    except json.JSONDecodeError:
+        envelope = None  # A prose summary, which is never parsed as data.
+
+    if result.is_error or _failed(structured) or _failed(envelope):
+        message = _message(structured) or _message(envelope) or text
+        raise ToolFailed(message or "Swiggy rejected the request without giving a reason.")
+    if structured:
+        return structured
+    if isinstance(envelope, dict):
+        siblings = {k: v for k, v in envelope.items() if k not in ("success", "message", "data")}
+        data = envelope.get("data")
+        if data is None:
+            return siblings
+        if isinstance(data, dict):
+            return {**siblings, **data}
+    raise SwiggyUnavailable("Swiggy's answer could not be read.")
