@@ -13,16 +13,28 @@ import asyncio
 import uuid
 from dataclasses import dataclass
 from datetime import date
-from typing import Any, TypedDict
+from typing import Annotated, Any, Protocol, TypedDict
 
 import langsmith
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
+from langgraph.graph.message import add_messages
 from langgraph.types import Command, interrupt
+from pydantic import BaseModel, Field
 
 from swiggy_sub_agents import (
+    SUB_AGENT_PROMPTS,
+    Addresses,
+    AgentName,
+    AgentResult,
     AppError,
     Approval,
+    Block,
+    CardsBlock,
+    CartBlock,
     Carts,
     Charge,
     Conversation,
@@ -31,11 +43,14 @@ from swiggy_sub_agents import (
     Ledger,
     Rejected,
     Review,
+    ReviewBlock,
     Settings,
     Slot,
     Snapshot,
     SnapshotLine,
+    SwiggySubAgents,
     SwiggyUnavailable,
+    Toolbox,
     ToolFailed,
     log,
     rupees,
@@ -350,3 +365,191 @@ class Checkout:
                                   detail="Found in your Swiggy order history.")
                 return
         self._ledger.move(approval_id, "EXECUTING", "UNKNOWN", detail=_UNCLEAR)
+
+
+# ================================================================================================
+# LangGraph orchestrator
+# ================================================================================================
+
+class Task(BaseModel):
+    domain: AgentName
+    instruction: str = Field(description="The user's request for this service, in their own words. "
+                             "Never turn a wish such as 'I need milk' into an order.")
+
+
+class RouteDecision(BaseModel):
+    tasks: list[Task] = Field(description="At most 2, in order. Empty if replying directly.")
+    reply: str | None = Field(
+        description="A clarifying question or a short direct answer. Null when there are tasks."
+    )
+
+
+ORCHESTRATOR_PROMPT = """You route messages for an app that uses Swiggy.
+Services:
+- food: restaurant meals delivered now.
+- instamart: groceries and household items, including raw ingredients such as sabzi, doodh or atta.
+- dineout: booking a table to eat at a restaurant.
+- address: listing, adding, changing or deleting the user's saved delivery addresses.
+Rules:
+- Fill in either tasks or reply, never both. Clear requests need no confirmation from you.
+- If one request could mean two services, return no tasks and ask one short question in reply.
+  "Italian for two" could be delivery or a table, so ask.
+- Booking or reserving a table is always dineout. Asking for delivery is always food.
+- Finding, wanting or ordering a named dish is food. Do not ask whether they want a table instead.
+- If the user clearly asks for two separate things, return two tasks and a null reply. Several
+  items from one service are one task.
+- "Place the order", "yes", "check out" and "pay" are a task for the active service, which opens a
+  review for the user to approve. If no service is active, ask which one.
+- Event tickets, scheduled orders and cancellations are not supported. For cancellations only, say
+  to use the Swiggy app.
+- For greetings or general questions, reply briefly and say what you can do.
+- Users may write in Hinglish. Reply in English.
+
+The active service right now is: {active}.
+When a service is active, treat short or incomplete messages as a follow-up for it and return a
+task. Examples: "yes", "make it two", "show my cart", "cheaper ones", "9 pm instead". Do not ask
+which service they mean. Change service when the message names something the active service does not
+offer: a cooked dish such as biryani is always food, and milk is always instamart."""
+
+
+class Assistant(Protocol):
+    async def route(self, history: list[AnyMessage], active: str | None) -> RouteDecision: ...
+
+    async def act(self, history: list[AnyMessage], instruction: str,
+                  toolbox: Toolbox) -> AgentResult: ...
+
+
+class OpenAIAssistant(SwiggySubAgents):
+    """The sub agents, plus the call that decides which of them gets a message."""
+
+    async def route(self, history: list[AnyMessage], active: str | None) -> RouteDecision:
+        prompt = SystemMessage(ORCHESTRATOR_PROMPT.format(active=active or "none yet"))
+        router = self._model.with_structured_output(RouteDecision)
+        return await router.ainvoke([prompt, *history])
+
+
+HISTORY = 10
+MAX_CARDS_SHOWN = 12
+_NAMES = {"food": "Food", "instamart": "Instamart", "dineout": "Dineout",
+          "address": "your saved addresses"}
+_TITLES = {"restaurant": "Restaurants", "dish": "Dishes", "product": "Groceries",
+           "venue": "Places to eat out", "slot": "Table times"}
+
+
+class AssistantState(TypedDict, total=False):
+    messages: Annotated[list[AnyMessage], add_messages]
+    active_domain: str | None
+    pending_tasks: list[dict[str, Any]]
+
+
+class LangGraphOrchestrator:
+    def __init__(self, assistant: Assistant, gateway: Gateway, carts: Carts,
+                 checkout: Checkout, addresses: Addresses,
+                 tracing: "Tracing | None" = None) -> None:
+        self._assistant, self._gateway, self._tracing = assistant, gateway, tracing
+        self._carts, self._checkout, self._addresses = carts, checkout, addresses
+        self._talks: dict[str, Conversation] = {}
+
+        graph = StateGraph(AssistantState)
+        agents = {name: f"{name}_agent" for name in SUB_AGENT_PROMPTS}
+        graph.add_node("orchestrator", self._route)
+        for node in agents.values():
+            graph.add_node(node, self._sub_agent)
+        graph.add_edge(START, "orchestrator")
+        for node in ("orchestrator", *agents.values()):
+            graph.add_conditional_edges(
+                node, lambda s: s["pending_tasks"][0]["domain"] if s["pending_tasks"] else END,
+                {**agents, END: END},
+            )
+        self._graph = graph.compile(checkpointer=InMemorySaver())
+
+    def talk(self, thread_id: str) -> Conversation:
+        return self._talks.setdefault(thread_id, Conversation(thread_id))
+
+    async def stream(self, thread_id: str, text: str):
+        """Yield progress and answers as dictionaries."""
+        self.talk(thread_id)
+        state = {"messages": [HumanMessage(text)], "pending_tasks": []}
+        config = {"configurable": {"thread_id": thread_id}, "run_name": "food_stori",
+                  "metadata": {"thread_id": thread_id}}
+        if self._tracing:
+            config["callbacks"] = [self._tracing.tracer()]
+        with langsmith.tracing_context(enabled=self._tracing is not None):
+            async for event in self._graph.astream(state, config, stream_mode="custom"):
+                yield event
+
+    async def _route(self, state: AssistantState) -> AssistantState:
+        write = get_stream_writer()
+        write({"type": "progress", "text": "Reading your message"})
+        decision = await self._assistant.route(state["messages"][-HISTORY:],
+                                               state.get("active_domain"))
+        tasks = [t.model_dump() for t in decision.tasks[:2]]
+        if len(tasks) == 1:
+            # The router may reword "I need milk" as "Order milk". Keep the user's own words.
+            tasks[0]["instruction"] = state["messages"][-1].text
+        if tasks:
+            return {"pending_tasks": tasks}
+        reply = decision.reply or "I can help with food, groceries or booking a table."
+        write({"type": "answer", "message": reply, "blocks": []})
+        return {"messages": [AIMessage(reply)], "pending_tasks": []}
+
+    async def _sub_agent(self, state: AssistantState, config: RunnableConfig) -> AssistantState:
+        write = get_stream_writer()
+        task, *rest = [Task(**t) for t in state["pending_tasks"]]
+        talk = self.talk(config["configurable"]["thread_id"])
+        write({"type": "progress", "text": f"Checking {_NAMES[task.domain]}"})
+        try:
+            if task.domain in ("food", "instamart") and not talk.address_id:
+                raise AppError("Choose a delivery address at the top first, then ask me again.")
+            toolbox = Toolbox(task.domain, talk, self._gateway, self._carts, self._addresses)
+            result = await self._assistant.act(state["messages"][-HISTORY:], task.instruction,
+                                               toolbox)
+            message, blocks = result.message, toolbox.blocks
+            try:
+                blocks = blocks + await self._blocks(task.domain, talk, result, toolbox)
+            except AppError as exc:
+                message = str(exc)
+        except AppError as exc:
+            message, blocks = str(exc), []
+        write({"type": "answer", "message": message,
+               "blocks": [b.model_dump() for b in blocks]})
+        return {"messages": [AIMessage(message)], "active_domain": task.domain,
+                "pending_tasks": [t.model_dump() for t in rest]}
+
+    async def _blocks(self, domain: str, talk: Conversation, result: AgentResult,
+                      toolbox: Toolbox) -> list[Block]:
+        """Join the model's keys with facts from Swiggy. Unknown keys are dropped."""
+        if domain == "address":
+            return []
+        cards = [c for k in dict.fromkeys(result.selected_keys) if (c := talk.facts.get(k))]
+        if not cards:
+            # The model sometimes describes the times it found without selecting them.
+            cards = list(toolbox.slots)
+        blocks: list[Block] = []
+        for kind, title in _TITLES.items():
+            if group := [c for c in cards if c.kind == kind][:MAX_CARDS_SHOWN]:
+                blocks.append(CardsBlock(service=domain, title=title, cards=group,
+                                         guests=result.guests, day=_day(result.day)))
+        has_cart = any(b.type in ("cart", "confirm") for b in toolbox.blocks)
+        if domain != "dineout" and result.show_cart and not has_cart:
+            blocks.append(CartBlock(cart=await self._carts.read(domain, talk)))
+        if result.checkout_requested and not any(b.type == "confirm" for b in toolbox.blocks):
+            if domain != "dineout":
+                review = await self._checkout.start(Purchase(domain, talk))
+                blocks.append(ReviewBlock(review=review))
+            else:
+                slots = [c for c in cards if isinstance(c, Slot)]
+                if len(slots) == 1 and result.guests:
+                    review = await self._checkout.start(
+                        Purchase(domain, talk, slots[0], result.guests))
+                    blocks.append(ReviewBlock(review=review))
+        return blocks
+
+
+def _day(text: str | None) -> str | None:
+    """The date the user asked for, if the model gave a real one that is not in the past."""
+    try:
+        day = date.fromisoformat(text or "")
+    except ValueError:
+        return None
+    return day.isoformat() if day >= date.today() else None
