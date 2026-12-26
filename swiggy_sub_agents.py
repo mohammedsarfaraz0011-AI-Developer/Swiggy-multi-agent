@@ -15,8 +15,10 @@ import sqlite3
 import time
 import uuid
 import warnings
+from collections import defaultdict
 from collections.abc import Callable, Iterable
 from contextlib import closing
+from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
 from pathlib import Path
@@ -987,3 +989,350 @@ _READERS = {
     "search_restaurants_dineout": _venues,
     "get_available_slots": _slots,
 }
+
+
+# ================================================================================================
+# Carts
+# ================================================================================================
+
+@dataclass
+class Conversation:
+    """Server-side memory of one conversation. Never holds tokens or approvals."""
+
+    thread_id: str
+    address_id: str | None = None
+    address_line: str | None = None
+    facts: Facts = field(default_factory=Facts)
+    changes: dict[str, "Change"] = field(default_factory=dict)
+    address_changes: dict[str, "AddressChange"] = field(default_factory=dict)
+
+
+@dataclass
+class Change:
+    service: str
+    line_id: str | None  # None clears the cart.
+    quantity: int
+    item: Dish | Product | None = None
+    selections: dict[str, str] = field(default_factory=dict)
+    agreed: frozenset[str] = frozenset()
+
+
+def _food_line_id(item: dict) -> str:
+    parts = sorted(
+        f"{v.get('group_id') or v.get('groupId')}.{v.get('variation_id') or v.get('variationId')}"
+        for v in item.get("variants") or []
+    )
+    return ":".join([str(item["menu_item_id"]), *parts])
+
+
+class Carts:
+    def __init__(self, gateway: Gateway) -> None:
+        self._gateway = gateway
+        self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+    # --- Reading ---
+
+    async def raw(self, service: str, talk: Conversation) -> dict[str, Any]:
+        if service == "food":
+            if not talk.address_id:
+                raise Rejected("Choose a delivery address first.")
+            args = {"addressId": talk.address_id}
+            try:
+                return await self._gateway.read("food", "get_food_cart", args)
+            except ToolFailed as exc:
+                if "empty" in str(exc).lower():
+                    return {}
+                raise
+        return await self._gateway.read("instamart", "get_cart", {})
+
+    async def read(self, service: str, talk: Conversation) -> Cart:
+        return self.view(service, await self.raw(service, talk))
+
+    @staticmethod
+    def view(service: str, raw: dict[str, Any]) -> Cart:
+        return _food_view(raw) if service == "food" else _instamart_view(raw)
+
+    # --- Changing ---
+
+    async def add(self, talk: Conversation, key: str, quantity: int,
+                  selections: dict[str, str] | None = None) -> list[Block]:
+        item = talk.facts.get(key)
+        if isinstance(item, Dish):
+            if not item.details_loaded:
+                item = await self.load_details(talk, item)
+            if item.blocked_reason:
+                raise Rejected(item.blocked_reason)
+            chosen = selections or {}
+            for group in item.groups:
+                if chosen.get(group.id) not in {c.id for c in group.choices if c.in_stock}:
+                    raise Rejected(f"Choose the options for {item.name} on its card first.")
+            line_id = ":".join([item.id, *sorted(f"{g}.{v}" for g, v in chosen.items())])
+            service = "food"
+        elif isinstance(item, Product):
+            chosen, line_id, service = {}, item.spin_id, "instamart"
+        else:
+            raise Rejected("Search for that item again, then add it.")
+        if not item.in_stock:
+            raise Rejected(f"{item.name} is out of stock.")
+        return await self._apply(talk, Change(service, line_id, quantity, item, chosen), add=True)
+
+    async def set_quantity(self, talk: Conversation, service: str, line_id: str, quantity: int,
+                           *, from_button: bool) -> list[Block]:
+        return await self._apply(talk, Change(service, line_id, quantity), confirmed=from_button)
+
+    async def clear(self, talk: Conversation, service: str) -> list[Block]:
+        return await self._apply(talk, Change(service, None, 0))
+
+    async def confirm(self, talk: Conversation, change_id: str) -> list[Block]:
+        change = talk.changes.pop(change_id, None)
+        if change is None:
+            raise Rejected("That request is no longer open. Please try again.")
+        return await self._apply(talk, change, add=False)
+
+    async def load_details(self, talk: Conversation, dish: Dish) -> Dish:
+        """Menus are compact, so options come from a search for that exact dish."""
+        args = {"addressId": talk.address_id, "query": dish.name,
+                "restaurantIdOfAddedItem": dish.restaurant_id}
+        data = await self._gateway.read("food", "search_menu", args)
+        talk.facts.capture("search_menu", data, args)
+        found = talk.facts.get(dish.key)
+        if not isinstance(found, Dish) or not found.details_loaded:
+            raise Rejected(f"Swiggy did not return the options for {dish.name}.")
+        return found
+
+    async def _apply(self, talk: Conversation, change: Change, *, add: bool = False,
+                     confirmed: bool = False) -> list[Block]:
+        if not talk.address_id:
+            raise Rejected("Choose a delivery address first.")
+        async with self._locks[change.service]:
+            raw = await self.raw(change.service, talk)
+            before = self.view(change.service, raw)
+            lines = {line.id: line for line in before.lines}
+            old = lines.get(change.line_id) if change.line_id else None
+            if add:  # Adding is relative. After this it is a plain "set to N".
+                change.quantity += old.quantity if old else 0
+            if change.line_id and not old and not change.item:
+                raise Rejected("That item is no longer in your cart.")
+            limit = (old.max_quantity if old else None) or getattr(
+                change.item, "max_quantity", None)
+            if limit and change.quantity > limit:
+                raise Rejected(f"Swiggy allows at most {limit} of this item.")
+
+            replace = self._replaces(talk, change, raw, before)
+            removed = self._removed(change, before, replace)
+            if removed and not confirmed and not set(removed) <= change.agreed:
+                change.agreed = frozenset(removed)
+                change_id = uuid.uuid4().hex
+                talk.changes[change_id] = change
+                return [_question(change_id, change, removed, replace, before)]
+
+            await self._send(talk, change, raw, before, replace)
+            after = await self.read(change.service, talk)
+            wanted = change.quantity if change.line_id else 0
+            actual = (sum(x.quantity for x in after.lines if x.id == change.line_id)
+                      if change.line_id else len(after.lines))
+            if actual != wanted:
+                after.problems.append(
+                    "Swiggy did not apply that change exactly as asked. This is your cart now."
+                )
+            return [CartBlock(cart=after)]
+
+    @staticmethod
+    def _replaces(talk: Conversation, change: Change, raw: dict, before: Cart) -> bool:
+        """Would this drop the whole current cart?"""
+        if not before.lines or not change.line_id:
+            return False
+        if change.service == "food":
+            current = ((raw.get("data") or {}).get("restaurant") or {}).get("id")
+            return isinstance(change.item, Dish) and str(current) != change.item.restaurant_id
+        return before.address_id not in (None, talk.address_id)
+
+    @staticmethod
+    def _removed(change: Change, before: Cart, replace: bool) -> list[str]:
+        if replace or change.line_id is None:
+            return [f"{x.quantity} × {x.name}" for x in before.lines]
+        return [f"{x.quantity - change.quantity} × {x.name}" for x in before.lines
+                if x.id == change.line_id and change.quantity < x.quantity]
+
+    async def _send(self, talk: Conversation, change: Change, raw: dict, before: Cart,
+                    replace: bool) -> None:
+        keep = [] if replace else [x for x in before.lines if x.id != change.line_id]
+        empty = change.line_id is None or (change.quantity == 0 and not keep)
+        if empty and not before.lines:
+            return
+        try:
+            if change.service == "food":
+                if empty:
+                    await self._gateway.change_cart("food", "flush_food_cart", {})
+                else:
+                    args = await self._food_args(talk, change, raw, keep)
+                    await self._gateway.change_cart("food", "update_food_cart", args)
+            else:
+                if empty or replace:
+                    await self._gateway.change_cart("instamart", "clear_cart", {})
+                if not empty:
+                    args = self._instamart_args(talk, change, raw, keep)
+                    await self._gateway.change_cart("instamart", "update_cart", args)
+        except SwiggyUnavailable:
+            pass  # Unconfirmed. The caller re-reads the cart and reports any difference.
+
+    @staticmethod
+    def _instamart_args(talk: Conversation, change: Change, raw: dict,
+                        keep: list[CartLine]) -> dict[str, Any]:
+        """`update_cart` replaces the cart, so every line that stays must be sent."""
+        skus = {str(i["spinId"]): str(i["skuId"]) for i in raw.get("items") or []}
+        items = [{"spinId": x.id, "skuId": skus[x.id], "quantity": x.quantity} for x in keep]
+        if change.quantity:
+            sku = change.item.sku_id if isinstance(change.item, Product) else skus[change.line_id]
+            items.append({"spinId": change.line_id, "skuId": sku, "quantity": change.quantity})
+        return {"selectedAddressId": talk.address_id, "items": items}
+
+    async def _food_args(self, talk: Conversation, change: Change, raw: dict,
+                         keep: list[CartLine]) -> dict[str, Any]:
+        cart = raw.get("data") or {}
+        shape = await self._food_item_shape()
+        current = {_food_line_id(i): i for i in cart.get("items") or []}
+        quantities = {x.id: x.quantity for x in keep}
+        if change.quantity:
+            quantities[change.line_id] = change.quantity
+
+        items = []
+        for line_id, quantity in quantities.items():
+            source = current.get(line_id)
+            if source is None:
+                dish = change.item
+                choices = list(change.selections.items())
+                entry = {"menu_item_id": dish.id, "quantity": quantity}
+                style = dish.variant_format
+            else:
+                if source.get("addons"):
+                    raise Rejected("Your cart has add-ons that this app cannot keep safely. "
+                                   "Please change this cart in the Swiggy app.")
+                entry = {"menu_item_id": source["menu_item_id"], "quantity": quantity}
+                choices = [(str(v.get("group_id") or v.get("groupId")),
+                            str(v.get("variation_id") or v.get("variationId")))
+                           for v in source.get("variants") or []]
+                known = talk.facts.get(
+                    f"dish:{(cart.get('restaurant') or {}).get('id')}:{source['menu_item_id']}")
+                style = known.variant_format if isinstance(known, Dish) else None
+                if choices and not style:
+                    raise Rejected(f"Search for {source['name']} again before changing this cart, "
+                                   "so its options are kept.")
+            if choices:
+                entry[style] = _variants(shape, style, choices)
+            items.append(entry)
+
+        restaurant = cart.get("restaurant") or {}
+        args = {
+            "addressId": talk.address_id,
+            "restaurantId": change.item.restaurant_id if change.item else str(restaurant["id"]),
+            "cartItems": items,
+        }
+        name = change.item.restaurant_name if change.item else restaurant.get("name")
+        return args | ({"restaurantName": name} if name else {})
+
+    async def _food_item_shape(self) -> dict[str, Any]:
+        """The live schema of one cart item. Swiggy's docs do not describe its variants."""
+        tool = (await self._gateway.tools("food")).get("update_food_cart")
+        schema = tool.args_schema if tool and isinstance(tool.args_schema, dict) else {}
+        items = schema.get("properties", {}).get("cartItems", {}).get("items", {})
+        return _resolve(items, schema).get("properties", {}) | {"$root": schema}
+
+
+def _resolve(node: dict, root: dict) -> dict:
+    if ref := node.get("$ref"):
+        for part in ref.removeprefix("#/").split("/"):
+            root = root[part]
+        return root
+    for option in node.get("anyOf", []):
+        if option.get("type") != "null":
+            return _resolve(option, root)
+    return node
+
+
+def _variants(shape: dict, style: str, choices: list[tuple[str, str]]) -> list[dict[str, str]]:
+    root = shape["$root"]
+    listed = _resolve(shape.get(style, {}), root)
+    fields = _resolve(listed.get("items", {}), root).get("properties", {})
+    if not {"group_id", "variation_id"} <= fields.keys():
+        raise Rejected("Swiggy's options format is not one this app knows, so it will not guess. "
+                       "Please add this dish in the Swiggy app.")
+    return [{"group_id": g, "variation_id": v} for g, v in choices]
+
+
+def _question(change_id: str, change: Change, removed: list[str], replace: bool,
+              before: Cart) -> ConfirmBlock:
+    if replace and change.service == "food":
+        text = (f"Your cart has items from {before.merchant or 'another restaurant'}. Swiggy keeps "
+                "one restaurant per cart, so adding this removes them.")
+        label = "Replace cart"
+    elif replace:
+        text = "Your Instamart cart is for a different address. Changing address clears it first."
+        label = "Clear and add"
+    elif change.line_id is None:
+        text, label = "This empties your cart.", "Empty cart"
+    else:
+        text, label = "This takes items out of your cart.", "Remove"
+    return ConfirmBlock(change_id=change_id, service=change.service, question=text,
+                        removed=removed, confirm_label=label)
+
+
+def _food_view(raw: dict[str, Any]) -> Cart:
+    data = raw.get("data") or {}
+    lines = []
+    for item in data.get("items") or []:
+        extras = [*(item.get("variants") or []), *(item.get("addons") or [])]
+        amount = item.get("final_price")
+        lines.append(CartLine(
+            id=_food_line_id(item), name=item["name"], quantity=item["quantity"],
+            detail=", ".join(e["name"] for e in extras if e.get("name")) or None,
+            amount_paise=to_paise(item.get("total") if amount is None else amount),
+            in_stock=item.get("in_stock", True) is not False,
+        ))
+    if not lines:
+        return Cart(service="food")
+    pricing, offers = data.get("pricing") or {}, data.get("offers") or {}
+    charges = [
+        Charge(label=label, value=rupees(paise))
+        for label, name in (("Item total", "item_total"), ("Delivery fee", "delivery_charge"),
+                            ("Taxes and charges", "taxes_and_charges"))
+        if (paise := to_paise(pricing.get(name))) is not None
+    ]
+    if discount := to_paise(offers.get("coupon_discount")):
+        charges.append(Charge(label=f"Coupon {offers.get('coupon_applied') or ''}".strip(),
+                              value=f"−{rupees(discount)}"))
+    problems = [f"{x.name} is out of stock." for x in lines if not x.in_stock]
+    if data.get("modifier_issue"):
+        problems.append(str(data["modifier_issue"]))
+    return Cart(service="food", lines=lines, charges=charges, problems=problems,
+                merchant=(data.get("restaurant") or {}).get("name"),
+                total_paise=to_paise(pricing.get("to_pay")), address_id=raw.get("addressId"))
+
+
+def _instamart_view(raw: dict[str, Any]) -> Cart:
+    lines = [
+        CartLine(
+            id=str(i["spinId"]), name=i["itemName"], detail=i.get("itemVariant"),
+            quantity=i["quantity"], amount_paise=to_paise(i.get("discountedFinalPrice")),
+            in_stock=i.get("isInStockAndAvailable") is not False,
+            max_quantity=i.get("maxQuantity"),
+        )
+        for i in raw.get("items") or []
+    ]
+    if not lines:
+        return Cart(service="instamart")
+    bill = raw.get("billBreakdown") or {}
+    problems = [f"{x.name} is out of stock." for x in lines if not x.in_stock]
+    problems += [f"{i['itemName']} cannot be delivered to this address."
+                 for i in raw.get("unserviceableItems") or []]
+    if raw.get("addressWarning"):
+        problems.append(str(raw["addressWarning"]))
+    if message := (raw.get("cartWarning") or {}).get("message"):
+        problems.append(str(message))
+    return Cart(
+        service="instamart", lines=lines, merchant="Instamart", problems=problems,
+        charges=[Charge(label=str(x["label"]), value=str(x["value"]))
+                 for x in bill.get("lineItems") or []],
+        total_paise=to_paise((bill.get("toPay") or {}).get("value")),
+        address_id=raw.get("selectedAddress"),
+    )
