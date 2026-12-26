@@ -20,6 +20,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable
 from contextlib import closing
 from dataclasses import dataclass, field
+from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
 from pathlib import Path
@@ -29,8 +30,13 @@ from urllib.parse import urlsplit
 from dotenv import load_dotenv
 from fastmcp.client import Client
 from fastmcp.client.transports import StreamableHttpTransport
+from langchain.agents import create_agent
+from langchain.agents.structured_output import ToolStrategy
 from langchain_core._api import LangChainBetaWarning
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AnyMessage, HumanMessage
 from langchain_core.tools import BaseTool, StructuredTool
+from langgraph.errors import GraphRecursionError
 from mcp.client.oauth import BrowserAuth, FileOAuthStore
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -1676,3 +1682,34 @@ is already set.
   confirm it.
 - The delivery address for an order is chosen in the app, not by you.""" + _COMMON,
 }
+
+
+# ================================================================================================
+# Swiggy sub agents
+# ================================================================================================
+
+MAX_STEPS = 24
+
+
+class SwiggySubAgents:
+    """Runs one LangChain agent per service: food, instamart, dineout and address."""
+
+    def __init__(self, model: BaseChatModel) -> None:
+        self._model = model
+
+    async def act(self, history: list[AnyMessage], instruction: str,
+                  toolbox: Toolbox) -> AgentResult:
+        agent = create_agent(
+            self._model, await toolbox.langchain_tools(),
+            system_prompt=SUB_AGENT_PROMPTS[toolbox.domain].format(
+                today=f"{date.today():%A, %Y-%m-%d}"),
+            # The provider's own format would force strict schemas, which Swiggy's optional
+            # arguments do not satisfy.
+            response_format=ToolStrategy(AgentResult),
+        )
+        messages = [*history[:-1], HumanMessage(instruction)]
+        try:
+            state = await agent.ainvoke({"messages": messages}, {"recursion_limit": MAX_STEPS})
+        except GraphRecursionError as exc:
+            raise AppError("That took too many steps. Try asking for one thing at a time.") from exc
+        return state["structured_response"]
