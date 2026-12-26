@@ -9,6 +9,10 @@ import hashlib
 import json
 import logging
 import re
+import sqlite3
+import time
+import uuid
+from contextlib import closing
 from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
 from pathlib import Path
@@ -499,3 +503,134 @@ def read_tool_data(result: Any) -> dict[str, Any]:
         if isinstance(data, dict):
             return {**siblings, **data}
     raise SwiggyUnavailable("Swiggy's answer could not be read.")
+
+
+# ================================================================================================
+# Approval ledger
+# ================================================================================================
+
+APPROVAL_SECONDS = 300
+_NEXT = {
+    "PENDING": {"APPROVED", "REJECTED", "EXPIRED", "SUPERSEDED"},
+    "APPROVED": {"EXECUTING", "EXPIRED", "SUPERSEDED", "FAILED"},
+    "EXECUTING": {"SUCCEEDED", "FAILED", "UNKNOWN"},
+    "UNKNOWN": {"SUCCEEDED", "FAILED"},
+}
+
+
+class Approval(BaseModel):
+    approval_id: str
+    run_id: str
+    thread_id: str
+    server: str
+    tool: str
+    arguments: dict[str, Any]
+    snapshot: Snapshot
+    snapshot_hash: str
+    total_paise: int
+    status: str
+    expires_at: float
+    order_id: str | None = None
+    detail: str | None = None
+    known_orders: list[str] | None = None
+
+
+class Ledger:
+    def __init__(self, path: Path | str) -> None:
+        self._path = str(path)
+        with self._db() as db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS approvals (approval_id TEXT PRIMARY KEY, run_id TEXT,"
+                " thread_id TEXT, server TEXT, status TEXT, expires_at REAL, sent_at REAL,"
+                " call TEXT, snapshot TEXT, order_id TEXT, detail TEXT, known_orders TEXT)"
+            )
+
+    def _db(self) -> closing:
+        db = sqlite3.connect(self._path, isolation_level=None, timeout=10)
+        db.row_factory = sqlite3.Row
+        return closing(db)
+
+    def create(self, run_id: str, thread_id: str, snapshot: Snapshot) -> Approval:
+        approval_id = uuid.uuid4().hex
+        call = json.dumps({"tool": snapshot.tool, "arguments": snapshot.arguments})
+        with self._db() as db:
+            db.execute(
+                "INSERT INTO approvals (approval_id, run_id, thread_id, server, status, expires_at,"
+                " call, snapshot) VALUES (?, ?, ?, ?, 'PENDING', ?, ?, ?)",
+                (approval_id, run_id, thread_id, snapshot.service, time.time() + APPROVAL_SECONDS,
+                 call, snapshot.model_dump_json()),
+            )
+        return self.get(approval_id)
+
+    def get(self, approval_id: str) -> Approval:
+        with self._db() as db:
+            db.execute(
+                "UPDATE approvals SET status='EXPIRED' WHERE approval_id=? AND expires_at<=?"
+                " AND status IN ('PENDING','APPROVED')",
+                (approval_id, time.time()),
+            )
+            row = db.execute(
+                "SELECT * FROM approvals WHERE approval_id=?", (approval_id,)
+            ).fetchone()
+        if row is None:
+            raise Rejected("That review does not exist.")
+        return self._parse(row)
+
+    @staticmethod
+    def _parse(row: sqlite3.Row) -> Approval:
+        snapshot = Snapshot.model_validate_json(row["snapshot"])
+        known = json.loads(row["known_orders"]) if row["known_orders"] else None
+        return Approval(
+            **{k: row[k] for k in ("approval_id", "run_id", "thread_id", "server", "status",
+                                   "expires_at", "order_id", "detail")},
+            **json.loads(row["call"]),
+            snapshot=snapshot, snapshot_hash=snapshot.digest(),
+            total_paise=snapshot.total_paise, known_orders=known,
+        )
+
+    def move(self, approval_id: str, old: str, new: str, *, order_id: str | None = None,
+             detail: str | None = None) -> bool:
+        """Change the status if it is still `old`. Return whether this caller won."""
+        if new not in _NEXT.get(old, ()):
+            raise ValueError(f"{old} to {new} is not allowed")
+        fresh = " AND expires_at>?" if new in ("APPROVED", "EXECUTING") else ""
+        values = [new, order_id, detail, approval_id, old] + ([time.time()] if fresh else [])
+        with self._db() as db:
+            done = db.execute(
+                "UPDATE approvals SET status=?, order_id=COALESCE(?, order_id),"
+                " detail=COALESCE(?, detail) WHERE approval_id=? AND status=?" + fresh, values
+            )
+            return done.rowcount == 1
+
+    def mark_sent(self, approval_id: str) -> bool:
+        """Record that the placement call is about to leave. True only once per approval."""
+        with self._db() as db:
+            done = db.execute(
+                "UPDATE approvals SET sent_at=? WHERE approval_id=? AND status='EXECUTING'"
+                " AND sent_at IS NULL", (time.time(), approval_id),
+            )
+            return done.rowcount == 1
+
+    def save_known_orders(self, approval_id: str, order_ids: list[str]) -> None:
+        with self._db() as db:
+            db.execute("UPDATE approvals SET known_orders=? WHERE approval_id=?",
+                       (json.dumps(order_ids), approval_id))
+
+    def with_status(self, *statuses: str, server: str | None = None) -> list[Approval]:
+        marks = ",".join("?" * len(statuses))
+        query = f"SELECT * FROM approvals WHERE status IN ({marks})"
+        with self._db() as db:
+            rows = db.execute(query, statuses).fetchall()
+        return [a for a in map(self._parse, rows) if server in (None, a.server)]
+
+    def supersede_open(self, server: str) -> None:
+        """A new review for a service replaces its earlier open reviews."""
+        with self._db() as db:
+            db.execute("UPDATE approvals SET status='SUPERSEDED' WHERE server=?"
+                       " AND status='PENDING'", (server,))
+
+    def expire_open(self) -> None:
+        """After a restart, reviews in progress are gone, so none may be approved."""
+        with self._db() as db:
+            db.execute("UPDATE approvals SET status='EXPIRED'"
+                       " WHERE status IN ('PENDING','APPROVED')")
