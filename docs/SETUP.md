@@ -24,10 +24,10 @@ npm --prefix web install
 ## 3. Create your settings file
 
 ```powershell
-Copy-Item .env.example .env
+New-Item .env -Value "OPENAI_API_KEY="
 ```
 
-Open `.env` and set `OPENAI_API_KEY`. Add `LANGSMITH_API_KEY` if you want traces. The other values are ready to use.
+This creates `.env`. Open it and paste your OpenAI key after `OPENAI_API_KEY=`. Add a `LANGSMITH_API_KEY=` line if you want traces. Every other setting is optional and has a default.
 
 `.env` is in `.gitignore`. Never commit it, and never paste a real key into an issue or a screenshot.
 

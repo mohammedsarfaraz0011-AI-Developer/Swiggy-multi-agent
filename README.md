@@ -100,10 +100,10 @@ npm --prefix web install
 ### 3. Add your keys
 
 ```powershell
-Copy-Item .env.example .env
+New-Item .env -Value "OPENAI_API_KEY="
 ```
 
-Open `.env` and set `OPENAI_API_KEY`. The other values are ready to use.
+This creates `.env`. Open it and paste your OpenAI key after `OPENAI_API_KEY=`. Every other setting is optional and has a default.
 
 ### 4. Run the demo
 
