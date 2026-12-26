@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     web_origin: str = "http://127.0.0.1:3000"
     api_host: str = "127.0.0.1"
     api_port: int = 8000
+    api_public_host: str = ""  # For the hosted demo. Empty means this computer only.
     ledger_path: Path = PROJECT_ROOT / "ledger.sqlite3"
     # LangSmith tracing starts when the key is set. LANGSMITH_TRACING=false turns it off.
     langsmith_api_key: SecretStr = SecretStr("")

@@ -89,6 +89,23 @@ To chat in the terminal instead of the browser:
 .venv\Scripts\python langgraph_orchestrator.py
 ```
 
+## Host the demo (optional)
+
+Only the test-data demo can be hosted. Live mode has one Swiggy login and no user accounts, so keep it on your own computer.
+
+**Backend on Render** (Web Service, Python, root directory empty, one instance):
+
+| Setting | Value |
+|---|---|
+| Build command | `pip install -r requirements.txt` |
+| Start command | `python tests/demo.py api` |
+| `OPENAI_API_KEY` | Your key |
+| `WEB_ORIGIN` | The web app's exact address, such as `https://your-app.vercel.app` |
+
+**Web app on Vercel** (root directory `web`): set `NEXT_PUBLIC_API_URL` to the Render address, then deploy.
+
+All visitors share one test account, cart and address list, so don't enter real personal details. Anyone with the link uses your OpenAI credit, so set a spending limit on the key. Orders and chats are lost when the server restarts.
+
 ## Troubleshooting
 
 | Problem | Likely cause and fix |

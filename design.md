@@ -503,7 +503,7 @@ Tracking is polled no faster than every 10 seconds, as Swiggy asks.
 - **Cross-border processing**: Swiggy requires a signed data processing agreement before production if tool responses are processed outside India, and names LLM inference as an example [C]. Using OpenAI's API may trigger this. It needs an answer before any public launch, not before a personal demo.
 - **Logs**: correlation ID, tool, duration, status and a hashed user ID. No tokens, addresses or payloads. LangSmith tracing starts when its key is set, and leaves that data out (section 31).
 - **Local web attacks**: another website open in the same browser could try to send requests to `127.0.0.1:8000`. Because approvals spend money, the backend accepts only the exact Next.js origin, validates the `Host` header, and requires a random per-start session token on every state-changing request.
-- **Backend**: binds to `127.0.0.1`. Multiple users would need real user authentication first.
+- **Backend**: binds to `127.0.0.1`. The one exception is the hosted demo, `tests/demo.py api`: test data only, no Swiggy login, no tracing, and one allowed web origin. Multiple users would need real user authentication first.
 
 ## 22. Backend architecture [P]
 

@@ -335,7 +335,7 @@ swiggy_multi_agent/
 - **Working on test data.** Food, groceries, dineout, addresses and checkout all run end to end on a fake Swiggy server.
 - **Not yet proven on live Swiggy.** Login works for all three services, but Swiggy currently refuses the requests that follow it, so no live order has been placed.
 - Chat threads are lost when the backend restarts. PostgreSQL for saved threads is planned, and pgvector if long-term memory is needed.
-- Built for one user on their own computer. There are no accounts or hosting.
+- Built for one user on their own computer. There are no accounts. Only the test-data demo can be [hosted](docs/SETUP.md#host-the-demo-optional).
 - UPI, paid tables, coupons, live order tracking and cancelling an order are not built.
 
 ## Documentation

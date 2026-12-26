@@ -754,7 +754,10 @@ def create_app(services: Services | None = None) -> FastAPI:
 
     app = FastAPI(title="Food Stori", lifespan=lifespan)
     app.state.services = s
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+    hosts = ["127.0.0.1", "localhost"]
+    if s.settings.api_public_host:
+        hosts.append(s.settings.api_public_host)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
     app.add_middleware(CORSMiddleware, allow_origins=[s.settings.web_origin],
                        allow_methods=["GET", "POST"],
                        allow_headers=["content-type", "x-session-token"])
