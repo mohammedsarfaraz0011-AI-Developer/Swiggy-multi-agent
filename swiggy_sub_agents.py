@@ -6,13 +6,16 @@ terminal. No sub agent can place an order.
 """
 
 import hashlib
+import json
 import logging
 import re
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
+from mcp.client.oauth import BrowserAuth, FileOAuthStore
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -359,3 +362,44 @@ class NewAddress(BaseModel):
 class Answer(BaseModel):
     message: str
     blocks: list[Block] = []
+
+
+# ================================================================================================
+# Swiggy MCP servers and login
+# ================================================================================================
+
+SWIGGY_PATHS = {"food": "/food", "instamart": "/im", "dineout": "/dineout"}
+
+
+def swiggy_url(settings: Settings, server: str) -> str:
+    """The server's address from Cursor's mcp.json. The file is only read, never changed."""
+    file = settings.cursor_mcp_file
+    try:
+        servers = json.loads(file.read_text(encoding="utf-8-sig"))["mcpServers"].values()
+    except (OSError, ValueError, KeyError, AttributeError) as exc:
+        raise SwiggyUnavailable(f"Cursor's server list could not be read: {file}") from exc
+    for entry in servers:
+        url = str(entry.get("url", ""))
+        parts = urlsplit(url)
+        # The login is sent to this address, so only Swiggy's own host is accepted.
+        if (parts.scheme, parts.netloc, parts.path.rstrip("/")) == (
+                "https", "mcp.swiggy.com", SWIGGY_PATHS[server]):
+            return url
+    raise SwiggyUnavailable(f"Add https://mcp.swiggy.com{SWIGGY_PATHS[server]} to {file}")
+
+
+# Holds access tokens in plain text, so it lives in the user's home directory, outside the project.
+TOKEN_DIR = Path.home() / ".swiggy_mcp"
+
+
+async def _refuse_to_open(_url: str) -> None:
+    raise RuntimeError("The app never opens a login by itself. Use the login command.")
+
+
+def make_auth(*, interactive: bool) -> BrowserAuth:
+    """Only the login command opens a browser."""
+    return BrowserAuth(
+        "MCP Python Client",
+        store=FileOAuthStore(TOKEN_DIR, encryption_key=None),
+        open_url=None if interactive else _refuse_to_open,
+    )
