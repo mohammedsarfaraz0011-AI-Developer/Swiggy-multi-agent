@@ -189,7 +189,7 @@ Pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). For big chang
 
 **Mohammed Sarfaraz Khan**, AI Developer, Hyderabad
 
-- LinkedIn: [mohammed-sarfaraz-khan](https://www.linkedin.com/in/mohammed-sarfaraz-khan-3406a721a/)
+- LinkedIn: [sarfaraz-khan](https://www.linkedin.com/in/sarfaraz-khan-3406a721a/)
 - GitHub: [@mohammedsarfaraz0011-AI-Developer](https://github.com/mohammedsarfaraz0011-AI-Developer)
 
 ---
