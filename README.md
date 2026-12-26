@@ -6,15 +6,7 @@
 
 *Recorded with test data. No real order was placed.*
 
-**Contents:** [About](#-about-the-project) · [Tech Stack](#-tech-stack) · [Architecture](#%EF%B8%8F-system-architecture) · [LangGraph and LangChain](#-built-with-langgraph-and-langchain) · [Demo Walkthrough](#-demo-walkthrough) · [Results](#-results) · [Getting Started](#-getting-started) · [Status](#-status-and-limitations)
-
-## 💫 About the Project
-
-**The problem.** Dinner, groceries and a restaurant table are three separate journeys, each with its own search, cart and checkout. One large AI agent could cover all three, but it would carry every tool on every request: more tokens, slower replies and more ways to pick the wrong tool. And nobody wants an AI to spend their money without asking.
-
-**The solution.** Food Stori is one chat backed by small specialist agents. You say what you want in plain words. An orchestrator picks the right agent, the agent searches Swiggy through MCP and shows real choices as cards, and you approve the full bill before anything is ordered.
-
-**What makes it safe.** The language model finds things but can't buy them. Ordering is a separate workflow in plain code that starts only from the Approve button.
+**Contents:** [Features](#-features) · [How It Works](#%EF%B8%8F-how-it-works) · [Setup](#-setup) · [Tech Stack](#-tech-stack) · [Architecture](#%EF%B8%8F-system-architecture) · [LangGraph and LangChain](#-built-with-langgraph-and-langchain) · [Demo Walkthrough](#-demo-walkthrough) · [Results](#-results) · [Status](#-status-and-limitations)
 
 ## ✨ Features
 
@@ -24,6 +16,136 @@
 - **You approve every order.** A review card shows the items, fees, address and payment method before anything is placed.
 - **Limits enforced in code.** No order above ₹500, cash on delivery and free table bookings only. An approval expires after 5 minutes and works once.
 - **Traced in LangSmith.** See the route, tool calls, tokens and time of every chat. Live chats are sent without any text, and checkout is never traced.
+
+## ⚙️ How It Works
+
+```mermaid
+flowchart LR
+    A[You type a message] --> B[Orchestrator<br/>picks the agent]
+    B --> C[Agent searches<br/>Swiggy through MCP]
+    C --> D[You get cards<br/>to choose from]
+    D --> E[You check<br/>the full bill]
+    E -->|Approve| F[Order placed once]
+    E -->|Cancel| G[Nothing is ordered]
+```
+
+1. **You ask in plain words**, such as "Find me biryani for delivery".
+2. **The orchestrator routes it.** One small model call sends the message to the Food, Instamart, Dineout or Address agent. If the request is unclear, it asks you a question instead.
+3. **The agent searches.** It calls only its own tools, through the MCP gateway, and picks the best matches.
+4. **You get cards.** Names, prices and ratings come from Swiggy's results, not from the model.
+5. **You build the cart** with the buttons or by chatting. Food and groceries have separate carts. Removing something in chat needs your confirmation.
+6. **You review the bill:** items, fees, address, payment method and total.
+7. **You press Approve.** Plain code, with no AI, reads the cart again. If the price changed, you get a new bill. If not, the order is placed once.
+8. **You get the confirmation** with the order ID.
+
+**If something goes wrong**
+
+| Situation | What happens |
+|---|---|
+| You type "yes" in chat | The bill opens. Nothing is ordered |
+| You wait more than 5 minutes | The bill expires. Open a new one |
+| The total is above ₹500 | The order is refused |
+| Swiggy doesn't answer clearly | The order is never sent again. You're asked to check the Swiggy app |
+
+See it with real screens in the [demo walkthrough](#-demo-walkthrough), or read [How it works](docs/HOW_IT_WORKS.md) for more detail.
+
+## 🚀 Setup
+
+> The source code isn't published in this repository yet, so these steps need a copy of the project folder.
+
+### 1. Install what you need
+
+| Need | Check it with |
+|---|---|
+| Python 3.11 | `python --version` |
+| Node.js 20.9 or newer | `node --version` |
+| [OpenAI API key](https://platform.openai.com/api-keys) | |
+| [LangSmith API key](https://smith.langchain.com), only for tracing | |
+
+You don't need a Swiggy account for the demo.
+
+### 2. Install the project
+
+In Windows PowerShell, from the project folder:
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
+npm --prefix web install
+```
+
+### 3. Add your keys
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Open `.env` and set `OPENAI_API_KEY`. The other values are ready to use.
+
+### 4. Run the demo
+
+```powershell
+.venv\Scripts\python tests\demo.py
+```
+
+Open **http://127.0.0.1:3100**. The header shows **Demo with test data**, and no real order is possible. It uses a little of your OpenAI credit. Press Ctrl+C to stop.
+
+### 5. Try it
+
+1. Choose a delivery address at the top.
+2. Press **Order in**, **Stock up** or **Eat out**, or type your own message.
+3. Add an item, press **Review order**, then approve or cancel.
+
+```text
+You:        I need 1 liter of milk
+Food Stori: I found toned milk available in both 500 ml and 1 liter packs.
+            [Sample Toned Milk, 1 ltr, ₹56]  [Sample Toned Milk, 500 ml, ₹29]
+```
+
+### 6. Live mode (optional)
+
+> **Live mode can place real orders, and they can't be cancelled from this app.** It hasn't completed a live request yet, because Swiggy currently refuses the requests after login.
+
+1. Add Swiggy's three MCP servers to Cursor's `mcp.json`. The [setup guide](docs/SETUP.md#live-mode-optional) has the exact text.
+2. Log in to each service:
+
+   ```powershell
+   .venv\Scripts\python langgraph_orchestrator.py login food
+   .venv\Scripts\python langgraph_orchestrator.py login instamart
+   .venv\Scripts\python langgraph_orchestrator.py login dineout
+   ```
+
+3. Start the app, then open **http://127.0.0.1:3000**:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File start.ps1
+   ```
+
+Real orders stay off until you set `TRANSACTIONS_ENABLED=true` in `.env`.
+
+### 7. Run the tests
+
+```powershell
+.venv\Scripts\python -m pytest -q
+```
+
+Something not working? See [troubleshooting](docs/SETUP.md#troubleshooting).
+
+### Environment Variables
+
+Put these in `.env`. Never commit that file.
+
+| Variable | Purpose | Default |
+|---|---|---|
+| `OPENAI_API_KEY` | Runs the orchestrator and the agents. **Required** | |
+| `OPENAI_MODEL` | Model used by every agent | `gpt-4.1-mini` |
+| `TRANSACTIONS_ENABLED` | `true` lets an approved order become a real one | `false` |
+| `MAX_ORDER_PAISE` | Highest order total, in paise | `50000` (₹500) |
+| `LANGSMITH_API_KEY` | Turns on tracing | |
+| `LANGSMITH_TRACING` | `false` turns tracing off, even with a key | `true` |
+| `LANGSMITH_ENDPOINT` | LangSmith API address | `https://api.smith.langchain.com` |
+| `LANGSMITH_AGENT_ID` | Agent name that traces appear under | `swiggy-agent` |
+| `LANGSMITH_AGENT_ENVIRONMENT` | Environment label on traces | `local` |
 
 ## 💻 Tech Stack
 
@@ -139,65 +261,6 @@ More detail: [How it works](docs/HOW_IT_WORKS.md) · [Tracing, cost and tests](d
 | "I need milk, eggs and bread" (no address set) | Instamart | 1 | 631 | 2.04 s | $0.0003 |
 
 About 98 to 99% of the time in the three full searches is the model itself. The tools answer in about 0.01 s because this is test data, so live Swiggy calls will take longer.
-
-## 🚀 Getting Started
-
-> **This repository holds the documentation for now. The source code isn't published here yet**, so the steps below need a copy of the project folder.
-
-### Prerequisites
-
-- Python 3.11 and Node.js 20.9 or newer
-- An [OpenAI API key](https://platform.openai.com/api-keys)
-- Optional: a [LangSmith API key](https://smith.langchain.com) for tracing
-
-You don't need a Swiggy account for the demo.
-
-### Run the demo (Windows PowerShell)
-
-From the project folder:
-
-```powershell
-python -m venv .venv
-.venv\Scripts\python -m pip install -r requirements.txt
-npm --prefix web install
-Copy-Item .env.example .env        # then add your OPENAI_API_KEY
-.venv\Scripts\python tests\demo.py
-```
-
-Open **http://127.0.0.1:3100**. Press Ctrl+C to stop. The demo runs the real agents and checkout on a fake Swiggy, so no real order is possible. It uses a little of your OpenAI credit.
-
-Live mode, the terminal version and troubleshooting are in [docs/SETUP.md](docs/SETUP.md).
-
-## 🔑 Environment Variables
-
-Put these in `.env`. Never commit that file.
-
-| Variable | Purpose | Default |
-|---|---|---|
-| `OPENAI_API_KEY` | Runs the orchestrator and the agents. **Required** | |
-| `OPENAI_MODEL` | Model used by every agent | `gpt-4.1-mini` |
-| `TRANSACTIONS_ENABLED` | `true` lets an approved order become a real one | `false` |
-| `MAX_ORDER_PAISE` | Highest order total, in paise | `50000` (₹500) |
-| `LANGSMITH_API_KEY` | Turns on tracing | |
-| `LANGSMITH_TRACING` | `false` turns tracing off, even with a key | `true` |
-| `LANGSMITH_ENDPOINT` | LangSmith API address | `https://api.smith.langchain.com` |
-| `LANGSMITH_AGENT_ID` | Agent name that traces appear under | `swiggy-agent` |
-| `LANGSMITH_AGENT_ENVIRONMENT` | Environment label on traces | `local` |
-
-## 💬 Usage
-
-1. Choose a delivery address at the top.
-2. Press **Order in**, **Stock up** or **Eat out**, or type your own message.
-3. Add an item to the cart, or pick a time slot.
-4. Press **Review order**, check the bill, then approve or cancel.
-
-Example:
-
-```text
-You:        I need 1 liter of milk
-Food Stori: I found toned milk available in both 500 ml and 1 liter packs.
-            [Sample Toned Milk, 1 ltr, ₹56]  [Sample Toned Milk, 500 ml, ₹29]
-```
 
 ## 📁 Folder Structure
 
