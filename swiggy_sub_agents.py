@@ -10,6 +10,7 @@ import json
 import logging
 import re
 from decimal import ROUND_HALF_UP, Decimal
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
@@ -403,3 +404,61 @@ def make_auth(*, interactive: bool) -> BrowserAuth:
         store=FileOAuthStore(TOKEN_DIR, encryption_key=None),
         open_url=None if interactive else _refuse_to_open,
     )
+
+
+# ================================================================================================
+# Tool policy
+# ================================================================================================
+
+class ToolClass(StrEnum):
+    READ = "read"
+    CART = "cart"
+    ADDRESS = "address"
+    TRANSACTION = "transaction"
+    BLOCKED = "blocked"
+
+
+_READ = {
+    "food": {
+        "get_addresses", "search_restaurants", "search_menu", "get_restaurant_menu",
+        "get_food_cart", "get_food_orders", "get_payment_options", "track_food_order",
+    },
+    "instamart": {
+        "get_addresses", "search_products", "your_go_to_items", "get_cart", "get_orders",
+        "get_payment_options",
+    },
+    "dineout": {
+        "search_restaurants_dineout", "get_restaurant_details", "get_available_slots",
+        "get_booking_status",
+    },
+}
+_CART = {
+    "food": {"update_food_cart", "flush_food_cart"},
+    "instamart": {"update_cart", "clear_cart"},
+    "dineout": set(),
+}
+_ADDRESS = {"food": {"create_address", "delete_address"}}
+_TRANSACTION = {
+    "food": {"place_food_order"},
+    "instamart": {"checkout"},
+    "dineout": {"book_table"},
+}
+
+# The only Swiggy tools a language model may call. Carts are changed by code (see carts.py).
+AGENT_TOOLS = {
+    "food": {"search_restaurants", "search_menu", "get_restaurant_menu"},
+    "instamart": {"search_products", "your_go_to_items"},
+    "dineout": {"search_restaurants_dineout", "get_available_slots"},
+}
+
+
+def classify(server: str, tool: str) -> ToolClass:
+    if tool in _READ.get(server, ()):
+        return ToolClass.READ
+    if tool in _CART.get(server, ()):
+        return ToolClass.CART
+    if tool in _ADDRESS.get(server, ()):
+        return ToolClass.ADDRESS
+    if tool in _TRANSACTION.get(server, ()):
+        return ToolClass.TRANSACTION
+    return ToolClass.BLOCKED
