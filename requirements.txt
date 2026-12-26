@@ -1,0 +1,42 @@
+# ==========================================
+# SWIGGY MULTI-AGENT AI COMMERCE ASSISTANT
+# Python 3.11 - 3.13
+# ==========================================
+
+# LangChain + MCP integration
+langchain[mcp]
+langchain-openai
+langchain-mcp-adapters
+
+# LangGraph orchestration
+langgraph
+
+# LLM provider
+openai
+
+# Data validation and configuration
+pydantic
+pydantic-settings
+python-dotenv
+
+# Backend API
+fastapi
+uvicorn[standard]
+
+# Frontend
+streamlit
+
+# HTTP and asynchronous communication
+httpx
+anyio
+
+# Retry and resilience
+tenacity
+
+# Testing
+pytest
+pytest-asyncio
+pytest-cov
+
+# Code quality
+ruff
