@@ -9,13 +9,16 @@ dineout or address. The server addresses come from Cursor's mcp.json.
 An order is sent only after you approve its exact bill.
 """
 
+import argparse
 import asyncio
 import json
 import logging
 import re
 import secrets
+import sys
+import time
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import date
@@ -23,9 +26,12 @@ from datetime import date as Date
 from typing import Annotated, Any, Literal, Protocol, TypedDict
 
 import langsmith
+import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
+from fastmcp.client import Client
+from fastmcp.client.transports import StreamableHttpTransport
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tracers.langchain import LangChainTracer
@@ -36,11 +42,12 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import Command, interrupt
 from langsmith.address import agent_address
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, TypeAdapter
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from swiggy_sub_agents import (
     SUB_AGENT_PROMPTS,
+    SWIGGY_PATHS,
     Address,
     Addresses,
     AgentName,
@@ -49,6 +56,7 @@ from swiggy_sub_agents import (
     AppError,
     Approval,
     Block,
+    Card,
     CardsBlock,
     Cart,
     CartBlock,
@@ -60,6 +68,7 @@ from swiggy_sub_agents import (
     Gateway,
     Ledger,
     LoginRequired,
+    Product,
     Rejected,
     Restaurant,
     Review,
@@ -74,9 +83,12 @@ from swiggy_sub_agents import (
     Toolbox,
     ToolFailed,
     Venue,
+    classify,
     load_settings,
     log,
+    make_auth,
     rupees,
+    swiggy_url,
     to_paise,
 )
 
@@ -889,3 +901,381 @@ def create_app(services: Services | None = None) -> FastAPI:
         return s.checkout.resolve(approval_id, body.placed)
 
     return app
+
+
+# ================================================================================================
+# Terminal
+# ================================================================================================
+
+HELP = """Type what you want, such as "biryani under 300", "I need milk" or "add a new address".
+  1, 2, 3 ...       pick an item from the last list
+  /cart food        show a cart (or: /cart instamart)
+  /qty 1 0          set line 1 of the last cart to 0
+  /review food      see the full bill, then approve it (or: /review instamart)
+  /address          change the delivery address
+  /help  /quit"""
+POWERED = {"food": "Powered by Swiggy", "instamart": "Powered by Instamart",
+           "dineout": "Powered by Dineout"}
+OUTCOMES = {
+    "SUCCEEDED": "CONFIRMED BY SWIGGY.", "FAILED": "NOT ORDERED.",
+    "UNKNOWN": "UNCLEAR. We do not know if this went through.",
+    "EXPIRED": "This review expired. Nothing was ordered.",
+    "REJECTED": "Cancelled. Nothing was ordered.",
+    "SUPERSEDED": "Replaced by a newer review. Nothing was ordered from this one.",
+}
+_BLOCKS = TypeAdapter(list[Block])
+Ask = Callable[[str], Awaitable[str]]
+
+
+def clean(text: object) -> str:
+    """Swiggy's text is untrusted, so terminal control characters are removed."""
+    return "".join(c for c in str(text) if c.isprintable())
+
+
+async def ask_keyboard(prompt: str) -> str:
+    return (await asyncio.to_thread(input, prompt)).strip()
+
+
+class Terminal:
+    def __init__(self, services: Services, ask: Ask = ask_keyboard,
+                 human: bool | None = None) -> None:
+        self._s, self._ask = services, ask
+        self._human = sys.stdin.isatty() if human is None else human
+        self._thread = "terminal"
+        self._talk = services.graph.talk(self._thread)
+        self._cards: list[Card] = []
+        self._cart: Cart | None = None
+        self._guests: int | None = None
+        self._day: str | None = None
+
+    async def run(self) -> None:
+        s = self._s.settings
+        print("\nFOOD STORI: LangGraph orchestrator with Swiggy sub agents "
+              "(food, instamart, dineout, address)")
+        print("LIVE. " + ("Orders you approve are REAL." if s.transactions_enabled else
+                          "Ordering is off. To allow it, set TRANSACTIONS_ENABLED=true in .env."))
+        if not s.openai_api_key.get_secret_value():
+            print("OPENAI_API_KEY is empty in .env. Add it, save the file, and start again.")
+            return
+        await self._s.checkout.recover()
+        for review in self._s.checkout.unresolved():
+            await self._resolve(review)
+        await self._guard(self._choose_address())
+        print("\n" + HELP)
+        while True:
+            try:
+                text = await self._ask("\nyou> ")
+            except (EOFError, KeyboardInterrupt):
+                return
+            if text in ("/quit", "/exit"):
+                return
+            if text:
+                await self._guard(self._handle(text))
+
+    async def _guard(self, work: Awaitable[None]) -> None:
+        try:
+            await work
+        except AppError as exc:
+            print(f"! {clean(exc)}")
+        except Exception as exc:
+            print(f"! That failed ({type(exc).__name__}). Check your cart before trying again.")
+
+    async def _handle(self, text: str) -> None:
+        command, *rest = text.split()
+        if text.isdigit():
+            await self._pick(int(text))
+        elif command == "/help":
+            print(HELP)
+        elif command == "/address":
+            await self._choose_address()
+        elif command in ("/cart", "/review") and rest and rest[0] in ("food", "instamart"):
+            if command == "/cart":
+                self._show_cart(await self._s.carts.read(rest[0], self._talk))
+            else:
+                await self._review(await self._s.checkout.start(Purchase(rest[0], self._talk)))
+        elif command == "/qty" and len(rest) == 2 and all(x.isdigit() for x in rest):
+            lines = self._cart.lines if self._cart else []
+            if not 1 <= int(rest[0]) <= len(lines):
+                raise AppError("Show a cart first, then use one of its line numbers.")
+            await self._show(await self._s.carts.set_quantity(
+                self._talk, self._cart.service, lines[int(rest[0]) - 1].id, int(rest[1]),
+                from_button=True))
+        elif command.startswith("/"):
+            print(HELP)
+        else:
+            await self._chat(text)
+
+    async def _chat(self, text: str) -> None:
+        self._cards = []  # A number must never pick from a list older than the last answer.
+        async for event in self._s.graph.stream(self._thread, text):
+            if event["type"] == "progress":
+                print(f"  {event['text']}...")
+            else:
+                print(f"\n{clean(event['message'])}")
+                await self._show(_BLOCKS.validate_python(event["blocks"]))
+
+    async def _choose_address(self) -> None:
+        addresses = await self._s.addresses.list()
+        if not addresses:
+            raise AppError("You have no saved addresses. Add one in the Swiggy app first.")
+        print("\nDeliver to:")
+        for n, a in enumerate(addresses, 1):
+            print(f"  {n}. {clean(a.label)}: {clean(a.line)}")
+        chosen = addresses[await self._number("Address number: ", len(addresses)) - 1]
+        self._talk.address_id, self._talk.address_line = chosen.id, chosen.line
+
+    async def _number(self, prompt: str, highest: int) -> int:
+        while True:
+            answer = await self._ask(prompt)
+            if answer.isdigit() and 1 <= int(answer) <= highest:
+                return int(answer)
+            print(f"  Type a number from 1 to {highest}.")
+
+    # --- Showing things ---
+
+    async def _show(self, blocks: list[Block]) -> None:
+        cards = [(b.title, b.service, c) for b in blocks if b.type == "cards" for c in b.cards]
+        if cards:
+            self._cards = [c for _, _, c in cards]
+        heading = None
+        for n, (title, service, card) in enumerate(cards, 1):
+            if title != heading:
+                heading = title
+                print(f"\n{clean(title)}  [{POWERED[service]}]")
+            print(f"  {n}. {clean(_line(card))}")
+        for block in blocks:
+            if block.type == "cards":
+                if any(isinstance(c, Venue) for c in block.cards):
+                    self._guests, self._day = block.guests, block.day
+                else:
+                    self._guests = block.guests or self._guests
+            elif block.type == "cart":
+                self._show_cart(block.cart)
+            elif block.type == "confirm":
+                print(f"\n{clean(block.question)}")
+                for removed in block.removed:
+                    print(f"  - {clean(removed)}")
+                if (await self._ask(f"{block.confirm_label}? Type yes or no: ")).lower() == "yes":
+                    answer = await self._s.confirm(self._talk, block.change_id)
+                    if answer.message:
+                        print(f"\n{answer.message}")
+                    await self._show(answer.blocks)
+                    if not self._talk.address_id:
+                        await self._choose_address()
+                else:
+                    print("  Not changed.")
+            elif block.type == "review":
+                await self._review(block.review)
+
+    def _show_cart(self, cart: Cart) -> None:
+        self._cart = cart
+        print(f"\nYour cart: {clean(cart.merchant or cart.service)}  [{POWERED[cart.service]}]")
+        if not cart.lines:
+            print("  Empty.")
+            return
+        for n, x in enumerate(cart.lines, 1):
+            detail = f" ({x.detail})" if x.detail else ""
+            print(f"  {n}. {x.quantity} x {clean(x.name + detail)}  {_price(x.amount_paise)}")
+        for c in cart.charges:
+            print(f"     {clean(c.label)}: {clean(c.value)}")
+        print(f"     TO PAY: {_price(cart.total_paise)}")
+        for problem in cart.problems:
+            print(f"  ! {clean(problem)}")
+        print(f"  Next: /review {cart.service}")
+
+    # --- Picking ---
+
+    async def _pick(self, n: int) -> None:
+        if not 1 <= n <= len(self._cards):
+            raise AppError("There is no item with that number in the last answer.")
+        card = self._cards[n - 1]
+        if isinstance(card, Restaurant):
+            if not card.open:
+                raise AppError(f"{card.name} is not taking orders now.")
+            await self._list("food", "get_restaurant_menu", {"restaurantId": card.id}, card.name)
+        elif isinstance(card, Dish):
+            await self._add_dish(card)
+        elif isinstance(card, Product):
+            await self._show(await self._s.carts.add(self._talk, card.key, 1))
+        elif isinstance(card, Venue):
+            usual = self._day or date.today().isoformat()
+            day = await self._ask(f"Date (YYYY-MM-DD, Enter for {usual}): ")
+            try:
+                day = date.fromisoformat(day or usual).isoformat()
+            except ValueError:
+                raise AppError("That is not a date like 2026-12-31.") from None
+            await self._list("dineout", "get_available_slots",
+                             {"restaurantId": card.id, "date": day}, card.name, day)
+        elif isinstance(card, Slot):
+            guests = self._guests or await self._number("How many guests? ", 20)
+            await self._review(await self._s.checkout.start(
+                Purchase("dineout", self._talk, card, guests)))
+
+    async def _list(self, service: str, tool: str, args: dict, title: str,
+                    day: str | None = None) -> None:
+        cards = await Toolbox(service, self._talk, self._s.gateway, self._s.carts,
+                              self._s.addresses).read(tool, args)
+        cards = [c for c in cards if day is None or c.date in (None, day)][:40]
+        if not cards:
+            raise AppError("Swiggy returned nothing to show here.")
+        await self._show(_BLOCKS.validate_python(
+            [{"type": "cards", "service": service, "title": title, "cards": cards}]))
+
+    async def _add_dish(self, dish: Dish) -> None:
+        if not dish.details_loaded:
+            dish = await self._s.carts.load_details(self._talk, dish)
+        if dish.blocked_reason:
+            raise AppError(dish.blocked_reason)
+        chosen = {}
+        for group in dish.groups:
+            choices = [c for c in group.choices if c.in_stock]
+            if not choices:
+                raise AppError(f"{dish.name} has no option in stock.")
+            print(f"\n{clean(group.name)}:")
+            for n, c in enumerate(choices, 1):
+                extra = "+" if dish.price_model == "additive" else ""
+                price = f"  {extra}{rupees(c.price_paise)}" if (
+                    c.price_paise and dish.price_model) else ""
+                print(f"  {n}. {clean(c.name)}{price}")
+            chosen[group.id] = choices[await self._number("Option: ", len(choices)) - 1].id
+        await self._show(await self._s.carts.add(self._talk, dish.key, 1, chosen))
+
+    # --- Paying ---
+
+    async def _review(self, review: Review) -> None:
+        checkout = self._s.checkout
+        while True:
+            table = review.service == "dineout"
+            _print_bill(review)
+            if not review.can_place:
+                print("Ordering is off. Set TRANSACTIONS_ENABLED=true in .env and start again.")
+                return
+            if not self._human:
+                print("Approval needs a person at a real terminal. Nothing was ordered.")
+                return
+            phrase = "APPROVE TABLE" if table else f"APPROVE {rupees(review.total_paise)[1:]}"
+            typed = await self._ask(f'Type "{phrase}" to '
+                                    f"{'book' if table else 'order'}, or press Enter to cancel: ")
+            if typed != phrase:
+                print(OUTCOMES[checkout.reject(review.approval_id).status])
+                return
+            print("Sending to Swiggy. Do not close this window.")
+            result = await asyncio.shield(
+                checkout.approve(review.approval_id, review.snapshot_hash))
+            if result.approval_id == review.approval_id:
+                break
+            print("\nSomething changed since that bill. Nothing was ordered. Please check again.")
+            review = result
+        print("\n" + OUTCOMES.get(result.status, result.status))
+        if result.order_id:
+            print(f"ID: {clean(result.order_id)}")
+        if result.detail:
+            print(clean(result.detail))
+        if result.status == "UNKNOWN":
+            await self._resolve(result)
+
+    async def _resolve(self, review: Review) -> None:
+        print(f"\nAn order needs checking: {clean(review.merchant)}, {rupees(review.total_paise)}."
+              " Look in the Swiggy app.")
+        answer = await self._ask("Is it there? Type yes or no, or press Enter to decide later: ")
+        if self._human and answer.lower() in ("yes", "no"):
+            print(self._s.checkout.resolve(review.approval_id, answer.lower() == "yes").detail)
+
+
+def _price(paise: int | None) -> str:
+    return "price not provided" if paise is None else rupees(paise)
+
+
+def _line(card: Card) -> str:
+    match card:
+        case Restaurant():
+            parts = [card.name, card.rating and f"★ {card.rating}",
+                     card.delivery_minutes and f"{card.delivery_minutes} min", card.cost_for_two,
+                     card.offer, None if card.open else "CLOSED"]
+        case Dish():
+            veg = None if card.veg is None else "veg" if card.veg else "non-veg"
+            parts = [card.name, _price(card.price_paise), veg, card.restaurant_name,
+                     None if card.in_stock else "OUT OF STOCK"]
+        case Product():
+            parts = [card.name, card.pack, _price(card.price_paise),
+                     None if card.in_stock else "OUT OF STOCK"]
+        case Venue():
+            parts = [card.name, card.rating and f"★ {card.rating}", card.area, card.cost_for_two,
+                     card.offer]
+        case Slot():
+            fee = "free to book" if card.free else "prepaid, use the Swiggy app"
+            parts = [card.date, card.time, card.deal, fee if card.available else "FULL"]
+    return " | ".join(str(p) for p in parts if p)
+
+
+def _print_bill(r: Review) -> None:
+    table = r.service == "dineout"
+    print(f"\n----- REVIEW -----  [{POWERED[r.service]}]")
+    print(f"{'Restaurant' if table else 'From'}: {clean(r.merchant or 'not provided')}")
+    for x in r.lines:
+        detail = f" ({x.detail})" if x.detail else ""
+        price = "" if table else f"  {_price(x.amount_paise)}"
+        print(f"  {'' if table else f'{x.quantity} x '}{clean(x.name + detail)}{price}")
+    for c in r.charges:
+        print(f"  {clean(c.label)}: {clean(c.value)}")
+    print(f"TOTAL: {'Free' if table and not r.total_paise else rupees(r.total_paise)}")
+    print(f"{'When' if table else 'Deliver to'}: {clean(r.destination)}")
+    print(f"Payment: {clean(r.payment_method)}")
+    print(f"Expires in {max(0, int((r.expires_at - time.time()) // 60))} minutes.")
+
+
+async def run_terminal() -> None:
+    logging.basicConfig(level=logging.ERROR)
+    services = Services(load_settings())
+    try:
+        await Terminal(services).run()
+    finally:
+        await services.close()
+
+
+async def login(server: str) -> int:
+    """Open Swiggy's login in the browser, then list the tools of one service."""
+    url = swiggy_url(load_settings(), server)
+    transport = StreamableHttpTransport(url, auth=make_auth(interactive=True).for_server(url))
+    print(f"Connecting to {url}. Your browser opens if a login is needed.")
+    try:
+        # The timeout leaves room for the five minutes that the browser login may take.
+        async with Client(transport, timeout=330, init_timeout=330) as client:
+            tools = await client.list_tools()
+    except Exception as exc:
+        print(f"Swiggy did not accept the connection ({type(exc).__name__}: {exc}).")
+        return 1
+    print(f"Connected to Swiggy {server}: {len(tools)} tools")
+    for tool in tools:
+        print(f"  - {tool.name} ({classify(server, tool.name)})")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Food Stori: LangGraph and Swiggy sub agents.")
+    commands = parser.add_subparsers(dest="command")
+    commands.add_parser("chat", help="talk to the agents here (default)")
+    commands.add_parser("web", help="start the backend of the web app")
+    commands.add_parser("login", help="log in to one Swiggy service").add_argument(
+        "server", choices=list(SWIGGY_PATHS))
+    args = parser.parse_args()
+    sys.stdout.reconfigure(encoding="utf-8")
+    if args.command == "login":
+        try:
+            return asyncio.run(login(args.server))
+        except AppError as exc:
+            print(exc)
+            return 1
+    if args.command == "web":
+        settings = load_settings()
+        uvicorn.run(create_app(Services(settings)), host=settings.api_host, port=settings.api_port)
+        return 0
+    try:
+        asyncio.run(run_terminal())
+    except KeyboardInterrupt:
+        print("\nBye.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
