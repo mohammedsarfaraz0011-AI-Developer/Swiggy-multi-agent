@@ -9,21 +9,37 @@ dineout or address. The server addresses come from Cursor's mcp.json.
 An order is sent only after you approve its exact bill.
 """
 
+import asyncio
+import uuid
+from dataclasses import dataclass
 from datetime import date
-from typing import Any
+from typing import Any, TypedDict
+
+import langsmith
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
 
 from swiggy_sub_agents import (
+    AppError,
+    Approval,
     Carts,
     Charge,
     Conversation,
     Facts,
     Gateway,
+    Ledger,
     Rejected,
+    Review,
     Settings,
     Slot,
     Snapshot,
     SnapshotLine,
+    SwiggyUnavailable,
+    ToolFailed,
+    log,
     rupees,
+    to_paise,
 )
 
 # ================================================================================================
@@ -103,3 +119,234 @@ class SnapshotBuilder:
                 "guestCount": guests, "latitude": fresh.latitude, "longitude": fresh.longitude,
             },
         )
+
+
+# ================================================================================================
+# Checkout graph: approve, place once, settle
+# ================================================================================================
+
+# Refusals that Swiggy makes before creating an order. Any other failure counts as unclear.
+_DEFINITE = ("out of stock", "closed", "minimum order", "not serviceable", "unserviceable",
+             "sold out", "no longer available", "not available", "cart is empty", "invalid ",
+             "missing ")
+_UNCLEAR = "Swiggy did not confirm whether this went through. Check the Swiggy app before retrying."
+
+
+@dataclass
+class Purchase:
+    service: str
+    talk: Conversation
+    slot: Slot | None = None
+    guests: int | None = None
+
+
+class CheckoutState(TypedDict, total=False):
+    run_id: str
+    approval_id: str
+    ready: bool
+
+
+class Checkout:
+    def __init__(self, settings: Settings, gateway: Gateway, ledger: Ledger,
+                 builder: SnapshotBuilder, reconcile_wait: float = 3) -> None:
+        self._settings, self._gateway, self._ledger = settings, gateway, ledger
+        self._builder, self._wait = builder, reconcile_wait
+        self._purchases: dict[str, Purchase] = {}
+
+        graph = StateGraph(CheckoutState)
+        graph.add_node("prepare_review", self._prepare_review)
+        graph.add_node("await_approval", self._await_approval)
+        graph.add_node("revalidate", self._revalidate)
+        graph.add_node("execute", self._execute)
+        graph.add_edge(START, "prepare_review")
+        graph.add_edge("prepare_review", "await_approval")
+        graph.add_edge("await_approval", "revalidate")
+        graph.add_conditional_edges(
+            "revalidate", lambda s: "execute" if s["ready"] else "ended",
+            {"execute": "execute", "ended": END},
+        )
+        graph.add_edge("execute", END)
+        self._graph = graph.compile(checkpointer=InMemorySaver())
+
+    # --- Called by the API ---
+
+    async def start(self, purchase: Purchase) -> Review:
+        unresolved = self._ledger.with_status("EXECUTING", "UNKNOWN", server=purchase.service)
+        if unresolved:
+            raise Rejected("An earlier order here has an unclear result. Check the Swiggy app and "
+                           "tell me what happened before ordering again.")
+        run_id = uuid.uuid4().hex
+        self._purchases[run_id] = purchase
+        state = await self._run({"run_id": run_id}, run_id)
+        return self.review(state["approval_id"])
+
+    def review(self, approval_id: str) -> Review:
+        a = self._ledger.get(approval_id)
+        fields = a.snapshot.model_dump(exclude={"tool", "arguments"})
+        return Review(
+            approval_id=a.approval_id, snapshot_hash=a.snapshot_hash, status=a.status,
+            expires_at=a.expires_at, order_id=a.order_id, detail=a.detail,
+            can_place=self._settings.transactions_enabled, **fields,
+        )
+
+    async def approve(self, approval_id: str, snapshot_hash: str) -> Review:
+        """The only path to an order. Returns the outcome, or a new review if things changed."""
+        a = self._ledger.get(approval_id)
+        if not self._settings.transactions_enabled:
+            raise Rejected("Real orders are switched off. Set TRANSACTIONS_ENABLED=true in .env "
+                           "and restart the backend.")
+        if a.snapshot_hash != snapshot_hash:
+            raise Rejected("This review does not match. Please open a new one.")
+        if a.status != "PENDING":
+            return self.review(approval_id)  # A late click sees the real outcome.
+        if a.run_id not in self._purchases:
+            raise Rejected("This review is no longer open. Please open a new one.")
+        if not self._ledger.move(approval_id, "PENDING", "APPROVED"):
+            return self.review(approval_id)  # Another click won, or it just expired.
+        await self._run(Command(resume=True), a.run_id)
+        purchase = self._purchases.pop(a.run_id)
+        if self._ledger.get(approval_id).status == "SUPERSEDED":
+            return await self.start(purchase)
+        return self.review(approval_id)
+
+    def reject(self, approval_id: str) -> Review:
+        self._purchases.pop(self._ledger.get(approval_id).run_id, None)
+        self._ledger.move(approval_id, "PENDING", "REJECTED")
+        return self.review(approval_id)
+
+    def resolve(self, approval_id: str, placed: bool) -> Review:
+        """The owner checked the Swiggy app and says what happened to an unclear order."""
+        self._ledger.move(approval_id, "UNKNOWN", "SUCCEEDED" if placed else "FAILED",
+                          detail="You confirmed this in the Swiggy app." if placed
+                          else "You confirmed that no order was placed.")
+        return self.review(approval_id)
+
+    def unresolved(self) -> list[Review]:
+        return [self.review(a.approval_id) for a in self._ledger.with_status("UNKNOWN")]
+
+    async def recover(self) -> None:
+        """After a restart: close open reviews, and look up orders that were in flight."""
+        self._ledger.expire_open()
+        for a in self._ledger.with_status("EXECUTING"):
+            await self._reconcile(a.approval_id)
+
+    @staticmethod
+    def _config(run_id: str) -> dict[str, Any]:
+        return {"configurable": {"thread_id": run_id}, "callbacks": []}
+
+    async def _run(self, value: Any, run_id: str) -> dict[str, Any]:
+        """A checkout is never traced, even when it starts inside a traced chat."""
+        with langsmith.tracing_context(enabled=False):
+            return await self._graph.ainvoke(value, self._config(run_id))
+
+    async def _build(self, run_id: str):
+        p = self._purchases[run_id]
+        return await self._builder.build(p.service, p.talk, p.slot, p.guests)
+
+    # --- Graph nodes ---
+
+    async def _prepare_review(self, state: CheckoutState) -> CheckoutState:
+        purchase = self._purchases[state["run_id"]]
+        snapshot = await self._build(state["run_id"])
+        self._ledger.supersede_open(purchase.service)
+        approval = self._ledger.create(state["run_id"], purchase.talk.thread_id, snapshot)
+        return {"approval_id": approval.approval_id}
+
+    def _await_approval(self, _state: CheckoutState) -> CheckoutState:
+        interrupt("waiting for the Approve button")
+        return {}
+
+    async def _revalidate(self, state: CheckoutState) -> CheckoutState:
+        """Trust the ledger, not the resume value, and re-read everything from Swiggy."""
+        a = self._ledger.get(state["approval_id"])
+        if a.status != "APPROVED":
+            return {"ready": False}
+        try:
+            snapshot = await self._build(a.run_id)
+            known = await self._active_orders(a) if a.server != "dineout" else {}
+        except AppError as exc:
+            self._ledger.move(a.approval_id, "APPROVED", "FAILED",
+                              detail=f"Nothing was ordered. {exc}")
+            return {"ready": False}
+        if snapshot.digest() != a.snapshot_hash:
+            self._ledger.move(a.approval_id, "APPROVED", "SUPERSEDED")
+            return {"ready": False}
+        self._ledger.save_known_orders(a.approval_id, list(known))
+        return {"ready": True}
+
+    async def _execute(self, state: CheckoutState) -> CheckoutState:
+        approval_id = state["approval_id"]
+        if not self._ledger.move(approval_id, "APPROVED", "EXECUTING"):
+            if self._ledger.get(approval_id).status == "EXECUTING":
+                await self._reconcile(approval_id)
+            return {}
+        try:
+            data = await self._gateway.transact(approval_id)
+        except ToolFailed as exc:
+            if any(text in str(exc).lower() for text in _DEFINITE):
+                self._ledger.move(approval_id, "EXECUTING", "FAILED", detail=str(exc))
+            else:
+                await self._reconcile(approval_id)
+        except SwiggyUnavailable:
+            await self._reconcile(approval_id)
+        except AppError as exc:  # Our own policy stopped it before anything was sent.
+            self._ledger.move(approval_id, "EXECUTING", "FAILED", detail=str(exc))
+        except Exception as exc:
+            log.error("placement raised %s", type(exc).__name__)
+            await self._reconcile(approval_id)
+        else:
+            await self._settle(approval_id, data)
+        return {}
+
+    async def _settle(self, approval_id: str, data: dict[str, Any]) -> None:
+        """Claim success only when Swiggy clearly says so."""
+        orders = data.get("orders")
+        entries = orders if isinstance(orders, list) else [data]
+        ids = [str(e["orderId"]) for e in entries if e.get("orderId")]
+        states = " ".join(str(e.get("status") or "") for e in entries).upper()
+        doubtful = any(w in states for w in ("PENDING", "FAIL", "CANCEL", "REJECT", "ERROR"))
+        complete = len(ids) == len(entries) and data.get("allSucceeded", True)
+        if ids and complete and not doubtful:
+            a = self._ledger.get(approval_id)
+            charged = to_paise(data.get("totalAmount", data.get("cartTotal")))
+            differs = a.server != "dineout" and charged not in (None, a.total_paise)
+            self._ledger.move(
+                approval_id, "EXECUTING", "SUCCEEDED", order_id=", ".join(ids),
+                detail="Swiggy reports a different total from the one you approved. "
+                       "Check the Swiggy app." if differs else None,
+            )
+        elif ids:
+            self._ledger.move(approval_id, "EXECUTING", "UNKNOWN", order_id=", ".join(ids),
+                              detail="Only part of this order may have gone through. " + _UNCLEAR)
+        else:
+            await self._reconcile(approval_id)
+
+    async def _active_orders(self, a: Approval) -> dict[str, int | None]:
+        """Order IDs and totals from Swiggy. Food is limited to the same restaurant."""
+        if a.server == "food":
+            data = await self._gateway.read(
+                "food", "get_food_orders",
+                {"addressId": a.arguments["addressId"], "orderCount": 15})
+            return {str(o["orderId"]): to_paise(o.get("orderTotal"))
+                    for o in data.get("orders") or []
+                    if o.get("restaurantName") == a.snapshot.merchant}
+        data = await self._gateway.read("instamart", "get_orders", {"count": 20})
+        return {str(o["orderId"]): to_paise(o.get("totalAmount"))
+                for o in data.get("orders") or []}
+
+    async def _reconcile(self, approval_id: str) -> None:
+        """Look for the order. Never place it again, and never treat absence as proof."""
+        a = self._ledger.get(approval_id)
+        if a.server != "dineout" and a.known_orders is not None:
+            await asyncio.sleep(self._wait)
+            try:
+                found = await self._active_orders(a)
+            except AppError:
+                found = {}
+            new = [i for i, total in found.items()
+                   if i not in a.known_orders and total == a.total_paise]
+            if len(new) == 1:
+                self._ledger.move(approval_id, "EXECUTING", "SUCCEEDED", order_id=new[0],
+                                  detail="Found in your Swiggy order history.")
+                return
+        self._ledger.move(approval_id, "EXECUTING", "UNKNOWN", detail=_UNCLEAR)
