@@ -1336,3 +1336,95 @@ def _instamart_view(raw: dict[str, Any]) -> Cart:
         total_paise=to_paise((bill.get("toPay") or {}).get("value")),
         address_id=raw.get("selectedAddress"),
     )
+
+
+# ================================================================================================
+# Saved addresses
+# ================================================================================================
+
+@dataclass
+class AddressChange:
+    new: NewAddress | None = None
+    delete: Address | None = None
+
+
+class Addresses:
+    """Lists, creates and deletes saved addresses. Swiggy has no tool to edit one, so an update
+    creates the new address first and then deletes the old one."""
+
+    def __init__(self, gateway: Gateway) -> None:
+        self._gateway = gateway
+        self._saved: list[Address] | None = None
+
+    async def list(self) -> list[Address]:
+        if self._saved is None:
+            data = await self._gateway.read("food", "get_addresses", {})
+            self._saved = [
+                Address(id=str(a["id"]), line=a["addressLine"],
+                        label=a.get("addressTag") or a.get("addressCategory") or "Saved address")
+                for a in data.get("addresses") or []
+            ]
+        return self._saved
+
+    async def _find(self, address_id: str) -> Address:
+        found = next((a for a in await self.list() if a.id == address_id), None)
+        if found is None:
+            raise Rejected("That address is not one of your saved addresses.")
+        return found
+
+    async def choose(self, talk: Conversation, address_id: str) -> Address:
+        chosen = await self._find(address_id)
+        talk.address_id, talk.address_line = chosen.id, chosen.line
+        return chosen
+
+    async def propose(self, talk: Conversation, new: NewAddress | None,
+                      delete_id: str | None) -> ConfirmBlock:
+        """Prepare a change. Nothing reaches Swiggy until the user confirms it."""
+        old = await self._find(delete_id) if delete_id else None
+        change_id = uuid.uuid4().hex
+        talk.address_changes = {change_id: AddressChange(new, old)}  # Only the latest is open.
+        details = []
+        if new:
+            details.append(f"Save: {new.fullAddress}, {new.city} {new.postalCode} "
+                           f"({new.addressTag or new.addressCategory.replace('_', ' ').title()})")
+            details.append(f"Contact: {new.userName}, {new.userPhone}")
+            if new.receiverName or new.receiverPhone:
+                details.append(f"Receiver: {new.receiverName or ''} {new.receiverPhone or ''}")
+        if old:
+            details.append(f"Delete for good: {old.label}, {old.line}")
+        question, label = "Save this address to your Swiggy account?", "Save address"
+        if old:
+            question, label = "Delete this address? This cannot be undone.", "Delete address"
+        if new and old:
+            question = "Save the new address and delete the old one? Deleting cannot be undone."
+            label = "Update address"
+        return ConfirmBlock(change_id=change_id, service="address", question=question,
+                            removed=details, confirm_label=label)
+
+    async def confirm(self, talk: Conversation, change_id: str) -> str:
+        """Send each call once. An unclear result is reported, never repeated."""
+        change = talk.address_changes.pop(change_id, None)
+        if change is None:
+            raise Rejected("That request is no longer open. Please ask again.")
+        self._saved = None
+        if change.new:
+            saved = await self._gateway.change_address(
+                "create_address", change.new.model_dump(exclude_none=True))
+            if not saved.get("addressId"):
+                raise SwiggyUnavailable("Swiggy did not confirm the new address. Check your saved "
+                                        "addresses before trying again. Nothing was deleted.")
+        if change.delete:
+            try:
+                await self._gateway.change_address("delete_address",
+                                                   {"addressId": change.delete.id})
+            except AppError as exc:
+                if not change.new:
+                    raise
+                raise SwiggyUnavailable("The new address was saved, but Swiggy did not confirm "
+                                        "deleting the old one. Check your saved addresses."
+                                        ) from exc
+            if talk.address_id == change.delete.id:
+                talk.address_id = talk.address_line = None
+        if change.new:
+            return "Your address was updated." if change.delete else "Your address was saved."
+        return "The address was deleted."
